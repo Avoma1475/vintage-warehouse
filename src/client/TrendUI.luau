@@ -15,6 +15,7 @@ local Trends = require(Shared.Trends)
 local Oklab = require(Shared.Oklab)
 local Motion = require(script.Parent.Motion)
 local Style = require(script.Parent.Style)
+local AvatarDancer = require(script.Parent.AvatarDancer)
 
 local new, text = Style.new, Style.text
 
@@ -161,16 +162,13 @@ local function bigButton(
 		}, {
 			Style.corner(),
 			Style.stroke(3, Style.White, true),
-			text(
-				{
-					Size = UDim2.fromScale(0.7, 0.7),
-					Position = UDim2.fromScale(0.5, 0.52),
-					AnchorPoint = Vector2.new(0.5, 0.5),
-					Text = props.Key,
-					ZIndex = 4,
-				},
-				0
-			),
+			text({
+				Size = UDim2.fromScale(0.7, 0.7),
+				Position = UDim2.fromScale(0.5, 0.52),
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Text = props.Key,
+				ZIndex = 4,
+			}, 0),
 		})
 	end
 	local scale = new("UIScale", { Parent = chunky.Holder })
@@ -261,16 +259,13 @@ local function reelCard(parent: Instance, trend: Trends.Trend, index: number)
 	local scale = new("UIScale", { Parent = holder })
 	local chunky =
 		Style.chunky({ Color = trend.Color, Size = UDim2.fromScale(1, 1), Depth = 7, Radius = 20, Parent = holder })
-	text(
-		{
-			Size = UDim2.fromScale(0.62, 0.52),
-			Position = UDim2.fromScale(0.5, 0.06),
-			AnchorPoint = Vector2.new(0.5, 0),
-			Text = trend.Emoji,
-			Parent = chunky.Face,
-		},
-		0
-	)
+	text({
+		Size = UDim2.fromScale(0.62, 0.52),
+		Position = UDim2.fromScale(0.5, 0.06),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Text = trend.Emoji,
+		Parent = chunky.Face,
+	}, 0)
 	text({
 		Size = UDim2.new(0.9, 0, 0.3, 0),
 		Position = UDim2.fromScale(0.5, 0.62),
@@ -394,6 +389,9 @@ type Ctx = {
 }
 
 local GAMES: { [string]: (Ctx) -> () -> any } = {}
+local PANEL_WIDTH = 580
+local PANEL_SIZE = { Dance = Vector2.new(760, 450) } -- lanes + the mini dancer need more room
+local currentWidth = PANEL_WIDTH
 
 GAMES.BottleFlip = function(ctx)
 	local body = ctx.Body
@@ -469,157 +467,277 @@ GAMES.BottleFlip = function(ctx)
 		end)
 	end
 
-	bigButton(
-		body,
-		{
-			Text = "FLIP!",
-			Color = Style.Colors.Win,
-			Size = UDim2.fromOffset(220, 74),
-			Position = UDim2.new(0.5, 0, 0, 142),
-			Key = "E",
-		},
-		flip
-	)
+	bigButton(body, {
+		Text = "FLIP!",
+		Color = Style.Colors.Win,
+		Size = UDim2.fromOffset(220, 74),
+		Position = UDim2.new(0.5, 0, 0, 142),
+		Key = "E",
+	}, flip)
 	bindKeys({ Enum.KeyCode.E, Enum.KeyCode.F, Enum.KeyCode.ButtonX }, flip)
 	return function()
 		return 1
 	end
 end
 
+-- Rhythm arrows built from rounded bars (no image assets). Pieces are laid out for an up arrow in a
+-- 56px box, then rotated per lane by moving each piece, because GUI rotation doesn't carry to children.
+local ARROW_PIECES = { { 0, 8, 14, 34, 0 }, { -8, -12, 14, 30, 45 }, { 8, -12, 14, 30, -45 } }
+local LANE_ANGLE = { -90, 180, 0, 90 } -- Left, Down, Up, Right
+local LANE_COLOR = { PINK, CYAN, Style.Colors.Gold, Style.Colors.VS }
+local RECEPTOR_FILL = Color3.fromRGB(78, 80, 104)
+
+local function arrowShape(parent: Instance, size: number, angle: number, fill: Color3, zIndex: number)
+	local holder = new("Frame", {
+		Size = UDim2.fromOffset(size, size),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		ZIndex = zIndex,
+		Parent = parent,
+	})
+	local s = size / 56
+	local cos, sin = math.cos(math.rad(angle)), math.sin(math.rad(angle))
+	local fills = {}
+	for pass = 1, 2 do -- outline pass underneath, then the coloured fill on top
+		for _, piece in ARROW_PIECES do
+			local x, y = piece[1] * s, piece[2] * s
+			local grow = if pass == 1 then 7 * s else 0
+			local frame = new("Frame", {
+				Size = UDim2.fromOffset(piece[3] * s + grow, piece[4] * s + grow),
+				Position = UDim2.new(0.5, x * cos - y * sin, 0.5, x * sin + y * cos),
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Rotation = piece[5] + angle,
+				BackgroundColor3 = if pass == 1 then INK else fill,
+				BorderSizePixel = 0,
+				ZIndex = zIndex + pass,
+				Parent = holder,
+			}, { Style.corner(math.floor(5 * s)) })
+			if pass == 2 then
+				table.insert(fills, frame)
+			end
+		end
+	end
+	local function setFill(color: Color3)
+		for _, frame in fills do
+			frame.BackgroundColor3 = color
+		end
+	end
+	return holder, setFill
+end
+
+-- Arrows scroll up into the targets; hit each as it lines up. Every hit scores by timing.
 GAMES.Dance = function(ctx)
 	local body = ctx.Body
-	local sequence: { string } = ctx.Data.sequence
-	local ARROW = { Left = "⬅️", Up = "⬆️", Right = "➡️", Down = "⬇️" }
-
-	local row = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 70),
-		Position = UDim2.fromOffset(0, 8),
-		BackgroundTransparency = 1,
-		Parent = body,
-	}, {
-		new("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
-			HorizontalAlignment = Enum.HorizontalAlignment.Center,
-			VerticalAlignment = Enum.VerticalAlignment.Center,
-			Padding = UDim.new(0, 10),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}),
-	})
-	local tiles = {}
-	for i, dir in sequence do
-		local slot =
-			new("Frame", { LayoutOrder = i, Size = UDim2.fromOffset(62, 62), BackgroundTransparency = 1, Parent = row })
-		local tile = new("Frame", {
-			Size = UDim2.fromScale(1, 1),
-			BackgroundColor3 = Style.White,
-			Parent = slot,
-		}, { Style.corner(16), Style.stroke(3, INK, true) })
-		local stroke = tile:FindFirstChildOfClass("UIStroke") :: UIStroke
-		text(
-			{
-				Size = UDim2.fromScale(0.72, 0.72),
-				Position = UDim2.fromScale(0.5, 0.5),
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				Text = ARROW[dir],
-				Parent = tile,
-			},
-			0
-		)
-		tiles[i] = { Tile = tile, Stroke = stroke, Scale = new("UIScale", { Parent = slot }) }
+	local notes: { { number } } = ctx.Data.notes
+	local LANE_W, GAP, SIZE = 84, 14, 64
+	local TARGET_Y = 44
+	local SPEED = 330 -- px per second
+	local fieldWidth, fieldHeight = currentWidth - 40, body.Size.Y.Offset
+	local laneX = {}
+	local span = 4 * LANE_W + 3 * GAP
+	for lane = 1, 4 do
+		laneX[lane] = -span / 2 + (lane - 1) * (LANE_W + GAP) + LANE_W / 2
+		new("Frame", {
+			Size = UDim2.new(0, LANE_W, 1, 0),
+			Position = UDim2.new(0.5, laneX[lane], 0, 0),
+			AnchorPoint = Vector2.new(0.5, 0),
+			BackgroundColor3 = INK,
+			BackgroundTransparency = 0.35,
+			Parent = body,
+		}, { Style.corner(16) })
 	end
 
-	local index = 1
-	local penalty = 0
-	local function highlight()
-		for i, t in tiles do
-			if i == index then
-				t.Stroke.Color = CYAN
-				t.Stroke.Thickness = 5
-				Motion.target(t.Scale, 0.5, 5, { Scale = 1.14 })
-			elseif i > index then
-				t.Stroke.Color = INK
-				t.Stroke.Thickness = 3
-				Motion.target(t.Scale, 0.5, 5, { Scale = 1 })
-			end
+	local targets = {}
+	for lane = 1, 4 do
+		local holder, setFill = arrowShape(body, SIZE, LANE_ANGLE[lane], RECEPTOR_FILL, 5)
+		holder.Position = UDim2.new(0.5, laneX[lane], 0, TARGET_Y)
+		targets[lane] = { SetFill = setFill, Scale = new("UIScale", { Parent = holder }), FlashUntil = 0 }
+	end
+
+	local items = {}
+	for i, note in notes do
+		local lane = note[2]
+		local holder = arrowShape(body, SIZE, LANE_ANGLE[lane], LANE_COLOR[lane], 10)
+		holder.Visible = false
+		items[i] = { Time = note[1], Lane = lane, Holder = holder, Done = false }
+	end
+
+	local judge = text({
+		Size = UDim2.fromOffset(260, 46),
+		Position = UDim2.new(0.5, 0, 0, 150),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Text = "",
+		ZIndex = 20,
+		Parent = body,
+	}, 3)
+	local judgeScale = new("UIScale", { Parent = judge })
+	local function sideStat(xScale: number, y: number, title: string)
+		text({
+			Size = UDim2.fromOffset(72, 20),
+			Position = UDim2.new(xScale, 0, 0, y),
+			AnchorPoint = Vector2.new(0.5, 0),
+			FontFace = Style.Body,
+			Text = title,
+			Parent = body,
+		}, 2)
+		local value = text({
+			Size = UDim2.fromOffset(76, 34),
+			Position = UDim2.new(xScale, 0, 0, y + 22),
+			AnchorPoint = Vector2.new(0.5, 0),
+			Text = "0",
+			Parent = body,
+		}, 3)
+		return value, new("UIScale", { Parent = value })
+	end
+	local scoreLabel, scoreScale = sideStat(0.88, 22, "SCORE")
+	local comboLabel, comboScale = sideStat(0.88, 100, "COMBO")
+
+	-- Your mini avatar dances while you hit, and stops to look around awkwardly when you mess up.
+	local dancer = AvatarDancer.new(body, UDim2.fromOffset(150, 270), UDim2.fromOffset(10, 16), {
+		beatStart = ctx.Start + Trends.DANCE_LEAD_IN,
+		beatSeconds = 0.5,
+	})
+	own(function()
+		dancer:Destroy()
+	end)
+	local maxScore = #items * Trends.DANCE_JUDGE[1].Points
+
+	local JUDGE_COLORS = { Style.Colors.Gold, Style.Colors.Win, CYAN, Style.White }
+	local score, combo, remaining = 0, 0, #items
+	local function showJudge(name: string, color: Color3)
+		judge.Text = name
+		judge.TextColor3 = color
+		pop(judgeScale, 1.4, 0.4, 6)
+	end
+	local function setCombo(value: number)
+		combo = value
+		comboLabel.Text = tostring(value)
+		if value > 0 then
+			pop(comboScale, 1.25, 0.45, 7)
 		end
 	end
-	highlight()
+	local function finishIfDone()
+		if remaining == 0 and not ctx.Sent() then
+			ctx.Send(score)
+			ctx.Status(`FINAL SCORE: {score}`, Style.Colors.Gold)
+			dancer:Set(if score >= maxScore * 0.6 then "Cheer" else "Awkward")
+		end
+	end
 
-	local function input(dir: string)
-		if index > #sequence or ctx.Sent() then
+	local function hit(lane: number)
+		if ctx.Sent() then
 			return
 		end
-		local t = tiles[index]
-		if dir == sequence[index] then
-			t.Tile.BackgroundColor3 = Style.Colors.Win
-			t.Stroke.Color = INK
-			t.Stroke.Thickness = 3
-			pop(t.Scale, 1.35, 0.4, 6)
-			floater(body, "✨", 60 + index * 72, 30)
-			index += 1
-			if index > #sequence then
-				local time = os.clock() - ctx.Start + penalty
-				ctx.Send(time)
-				ctx.Status(`NAILED IT! {string.format("%.2fs", time)}`, Style.Colors.Win)
-			else
-				highlight()
-			end
-		else
-			penalty += Trends.DANCE_PENALTY
-			t.Tile.BackgroundColor3 = Style.Colors.Lose
-			Motion.set(t.Tile, { Position = UDim2.fromOffset(10, 0) })
-			Motion.target(t.Tile, 0.2, 9, { Position = UDim2.fromOffset(0, 0) })
-			task.delay(0.25, function()
-				if index <= #sequence and tiles[index] == t then
-					t.Tile.BackgroundColor3 = Style.White
+		local target = targets[lane]
+		pop(target.Scale, 0.85, 0.5, 8)
+		-- Closest unplayed arrow in this lane inside the timing window; ghost taps cost nothing.
+		local now = os.clock() - ctx.Start
+		local best, bestOff = nil, math.huge
+		for _, item in items do
+			if not item.Done and item.Lane == lane then
+				local off = math.abs(item.Time - now)
+				if off <= Trends.DANCE_MISS_WINDOW and off < bestOff then
+					best, bestOff = item, off
 				end
-			end)
-			ctx.Status(`Wrong move! +{Trends.DANCE_PENALTY}s`, Style.Colors.Lose)
+			end
 		end
+		if not best then
+			dancer:Set("Awkward") -- pressed with nothing there: messed up (no points lost)
+			return
+		end
+		dancer:Set("Dance")
+		best.Done = true
+		best.Holder.Visible = false
+		remaining -= 1
+		for i, j in Trends.DANCE_JUDGE do
+			if bestOff <= j.Window then
+				score += j.Points
+				showJudge(j.Name, JUDGE_COLORS[i])
+				break
+			end
+		end
+		setCombo(combo + 1)
+		scoreLabel.Text = tostring(score)
+		pop(scoreScale, 1.25, 0.45, 7)
+		target.SetFill(LANE_COLOR[lane])
+		target.FlashUntil = os.clock() + 0.12
+		floater(body, "✨", fieldWidth / 2 + laneX[lane], TARGET_Y)
+		finishIfDone()
 	end
 
-	local pad = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 84),
-		Position = UDim2.fromOffset(0, 104),
-		BackgroundTransparency = 1,
-		Parent = body,
-	})
-	for i, dir in Trends.ARROWS do
-		bigButton(pad, {
-			Text = ARROW[dir],
-			Color = if i % 2 == 0 then PINK else CYAN,
-			Size = UDim2.fromOffset(92, 80),
-			Position = UDim2.new(0.5, (i - 2.5) * 108, 0, 0),
-		}, function()
-			input(dir)
+	every(function()
+		local now = os.clock() - ctx.Start
+		for _, target in targets do
+			if target.FlashUntil > 0 and os.clock() > target.FlashUntil then
+				target.FlashUntil = 0
+				target.SetFill(RECEPTOR_FILL)
+			end
+		end
+		for _, item in items do
+			if item.Done then
+				continue
+			end
+			if now - item.Time > Trends.DANCE_MISS_WINDOW then
+				item.Done = true
+				item.Holder.Visible = false
+				remaining -= 1
+				setCombo(0)
+				showJudge("MISS", Style.Colors.Lose)
+				dancer:Set("Awkward")
+				finishIfDone()
+			else
+				-- Rotated pieces ignore ClipsDescendants, so show arrows only once they're inside the field.
+				local y = TARGET_Y + (item.Time - now) * SPEED
+				item.Holder.Visible = y < fieldHeight - SIZE / 2
+				item.Holder.Position = UDim2.new(0.5, laneX[item.Lane], 0, y)
+			end
+		end
+	end)
+
+	-- Tap or click a lane, or use the arrow keys / WASD / D-pad.
+	for lane = 1, 4 do
+		local button = new("TextButton", {
+			Size = UDim2.new(0, LANE_W, 1, 0),
+			Position = UDim2.new(0.5, laneX[lane], 0, 0),
+			AnchorPoint = Vector2.new(0.5, 0),
+			BackgroundTransparency = 1,
+			Text = "",
+			ZIndex = 30,
+			Parent = body,
+		})
+		button.InputBegan:Connect(function(input)
+			if
+				input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch
+			then
+				hit(lane)
+			end
 		end)
 	end
-	local keyToDir = {
-		[Enum.KeyCode.Left] = "Left",
-		[Enum.KeyCode.A] = "Left",
-		[Enum.KeyCode.Up] = "Up",
-		[Enum.KeyCode.W] = "Up",
-		[Enum.KeyCode.Right] = "Right",
-		[Enum.KeyCode.D] = "Right",
-		[Enum.KeyCode.Down] = "Down",
-		[Enum.KeyCode.S] = "Down",
-		[Enum.KeyCode.DPadLeft] = "Left",
-		[Enum.KeyCode.DPadUp] = "Up",
-		[Enum.KeyCode.DPadRight] = "Right",
-		[Enum.KeyCode.DPadDown] = "Down",
+	local keyToLane = {
+		[Enum.KeyCode.Left] = 1,
+		[Enum.KeyCode.A] = 1,
+		[Enum.KeyCode.DPadLeft] = 1,
+		[Enum.KeyCode.Down] = 2,
+		[Enum.KeyCode.S] = 2,
+		[Enum.KeyCode.DPadDown] = 2,
+		[Enum.KeyCode.Up] = 3,
+		[Enum.KeyCode.W] = 3,
+		[Enum.KeyCode.DPadUp] = 3,
+		[Enum.KeyCode.Right] = 4,
+		[Enum.KeyCode.D] = 4,
+		[Enum.KeyCode.DPadRight] = 4,
 	}
 	local keys = {}
-	for key in keyToDir do
+	for key in keyToLane do
 		table.insert(keys, key)
 	end
 	bindKeys(keys, function(key)
-		input(keyToDir[key])
+		hit(keyToLane[key])
 	end)
-	if not isTouch then
-		ctx.Status("Arrow keys or WASD", Style.White)
-	end
+	ctx.Status(if isTouch then "Tap the lanes as arrows line up!" else "Arrow keys or WASD", Style.White)
 	return function()
-		return Trends.DANCE_SECONDS + (#sequence - index + 1)
+		return score
 	end
 end
 
@@ -687,17 +805,13 @@ GAMES.BeatDrop = function(ctx)
 			ctx.Status(`{math.floor(reaction * 1000 + 0.5)}ms! ⚡`, Style.Colors.Win)
 		end
 	end
-	button = bigButton(
-		body,
-		{
-			Text = "WAIT...",
-			Color = Color3.fromRGB(130, 132, 150),
-			Size = UDim2.fromOffset(240, 78),
-			Position = UDim2.new(0.5, 0, 0, 112),
-			Key = "E",
-		},
-		tap
-	)
+	button = bigButton(body, {
+		Text = "WAIT...",
+		Color = Color3.fromRGB(130, 132, 150),
+		Size = UDim2.fromOffset(240, 78),
+		Position = UDim2.new(0.5, 0, 0, 112),
+		Key = "E",
+	}, tap)
 	bindKeys({ Enum.KeyCode.E, Enum.KeyCode.F, Enum.KeyCode.ButtonX }, tap)
 	return function()
 		return Trends.NO_TAP
@@ -724,17 +838,13 @@ GAMES.Clap = function(ctx)
 		pop(counterScale, 1.25, 0.45, 7)
 		floater(body, "👏", 270 + math.random(-120, 120), 150)
 	end
-	bigButton(
-		body,
-		{
-			Text = "👏 CLAP!",
-			Color = Style.Colors.Gold,
-			Size = UDim2.fromOffset(260, 96),
-			Position = UDim2.new(0.5, 0, 0, 92),
-			Key = "E",
-		},
-		clap
-	)
+	bigButton(body, {
+		Text = "👏 CLAP!",
+		Color = Style.Colors.Gold,
+		Size = UDim2.fromOffset(260, 96),
+		Position = UDim2.new(0.5, 0, 0, 92),
+		Key = "E",
+	}, clap)
 	bindKeys({ Enum.KeyCode.E, Enum.KeyCode.F, Enum.KeyCode.ButtonX }, clap)
 	ctx.Status(if isTouch then "Tap tap tap!" else "Click or mash E / F!", Style.White)
 	return function()
@@ -757,7 +867,10 @@ function TrendUI.play(id: string, data: { [string]: any }, seconds: number, subm
 	end
 	local token = session
 	local trend = Trends.get(id)
-	local p = panel(Vector2.new(580, 360), 0.6)
+	local size = PANEL_SIZE[id] or Vector2.new(PANEL_WIDTH, 360)
+	local height = size.Y
+	currentWidth = size.X
+	local p = panel(size, if height > 360 then 0.62 else 0.6)
 	local face = p.Face
 
 	glitchTitle({ Size = UDim2.new(1, -40, 0, 40), Position = UDim2.new(0.5, 0, 0, 10), Parent = face })(
@@ -765,7 +878,7 @@ function TrendUI.play(id: string, data: { [string]: any }, seconds: number, subm
 	)
 	local setTimer = timerBar(face, 56)
 	local body = new("Frame", {
-		Size = UDim2.new(1, -40, 0, 220),
+		Size = UDim2.new(1, -40, 0, height - 140),
 		Position = UDim2.fromOffset(20, 78),
 		BackgroundTransparency = 1,
 		Parent = face,

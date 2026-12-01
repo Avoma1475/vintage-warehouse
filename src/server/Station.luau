@@ -1,5 +1,6 @@
 -- One table with a chair pair: seating, bot fallback and the match state machine.
 -- Each round: the trend roulette spins, both players play the trend it lands on, the winner pans the loser.
+local Debris = game:GetService("Debris")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -26,6 +27,10 @@ type Contestant = {
 	BaseC0: CFrame?,
 	Angle: number,
 }
+
+type ChairPartState = { CFrame: CFrame, CanCollide: boolean, Group: string }
+-- Yaw: degrees left/right of straight back. Pitch: launch height angle (nil = the tier's own).
+type Aim = { Yaw: number, Pitch: number? }
 
 local Station = {}
 Station.__index = Station
@@ -91,7 +96,16 @@ function Station.new(model: Model)
 		(model:WaitForChild("ChairB") :: Model):WaitForChild("Seat") :: Seat,
 	}
 	self.Pan = model:WaitForChild("Pan") :: Model
-	self.PanHome = self.Pan:GetPivot()
+	-- The pan waits on the grass beside the table (off to the side of the chairs) instead of on the
+	-- tabletop, so the table stays clear for the minigames. The winner still grabs it from there.
+	local onTable = self.Pan:GetPivot()
+	local a, b = self.Seats[1].Position, self.Seats[2].Position
+	local axis = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+	local side = if axis.Magnitude > 0.01 then axis.Unit:Cross(Vector3.yAxis) else Vector3.zAxis
+	local center = (a + b) / 2
+	self.PanHome = CFrame.new(center.X + side.X * 3.4, onTable.Y - Config.PanTableHeight, center.Z + side.Z * 3.4)
+		* onTable.Rotation
+	self.Pan:PivotTo(self.PanHome)
 	self.Running = false
 	self.Aborted = false
 	self.NpcToken = 0
@@ -100,6 +114,7 @@ function Station.new(model: Model)
 	self.Choices = {} :: { [Contestant]: any }
 	self.ChoosingOpen = false
 	self.TrendId = nil :: string?
+	self.RoundId = 0
 	self.TrendData = {} :: { [string]: any }
 	self.LastTrend = nil :: string?
 	self.PlayStarted = 0
@@ -107,8 +122,13 @@ function Station.new(model: Model)
 	self.MeterOpen = false
 	self.MeterAttacker = nil :: Contestant?
 	self.MeterPower = nil :: number?
+	-- Aim: only the round winner's aim counts while it's open.
+	self.AimOpen = false
+	self.AimAttacker = nil :: Contestant?
+	self.AimChoice = nil :: Aim?
 	-- Contestants allowed out of their chair mid-match (ragdolled), so it doesn't count as leaving.
 	self.Unseated = {} :: { [Contestant]: boolean }
+	self.BrokenChairs = {} :: { [Instance]: { [BasePart]: ChairPartState } }
 
 	self:BuildBoard()
 	for _, seat in self.Seats do
@@ -147,7 +167,10 @@ function Station:BuildBoard()
 	}, {
 		make("UICorner", { CornerRadius = UDim.new(0.3, 0) }),
 		stroke(3, nil, true),
-		make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(222, 226, 245)) }),
+		make(
+			"UIGradient",
+			{ Rotation = 90, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(222, 226, 245)) }
+		),
 	})
 	self.BoardTitle = make("TextLabel", {
 		Size = UDim2.fromScale(0.92, 0.8),
@@ -361,6 +384,10 @@ function Station:SetChoice(player: Player, value: any): boolean
 				local clean = Trends.sanitize(self.TrendId, value, self.TrendData, os.clock() - self.PlayStarted)
 				if clean ~= nil and (self.TrendId == "RPS" or self.Choices[c] == nil) then
 					self.Choices[c] = clean
+					-- Trends with a visible moment (the flip, the tap) play it on everyone's screen.
+					if self.TrendId == "BottleFlip" or self.TrendId == "BeatDrop" then
+						FxRemote:FireAllClients("Did", c.Character, self.TrendId, clean)
+					end
 				end
 			end
 			return true
@@ -405,29 +432,6 @@ function Station:ReturnPan()
 	self.Pan:PivotTo(self.PanHome)
 end
 
--- Swivels a seated contestant to `degrees` away from facing their opponent.
-function Station:Turn(c: Contestant, degrees: number, seconds: number): boolean
-	local weld = c.Seat:FindFirstChild("SeatWeld") :: Weld?
-	if not weld then
-		return false
-	end
-	c.BaseC0 = c.BaseC0 or weld.C0
-	local from, to = c.Angle, degrees
-	local elapsed = 0
-	while elapsed < seconds do
-		elapsed += task.wait()
-		if self.Aborted or not weld.Parent then
-			return false
-		end
-		local alpha = math.min(elapsed / seconds, 1)
-		alpha = 1 - (1 - alpha) ^ 2
-		c.Angle = from + (to - from) * alpha
-		-- Rotate about the seat's own up axis (SeatWeld.C0 carries a tilted rotation).
-		weld.C0 = CFrame.Angles(0, math.rad(c.Angle), 0) * (c.BaseC0 :: CFrame)
-	end
-	return true
-end
-
 function Station:ResetTurns()
 	for _, c in self.Contestants or {} do
 		local weld = c.Seat:FindFirstChild("SeatWeld") :: Weld?
@@ -438,27 +442,174 @@ function Station:ResetTurns()
 	end
 end
 
+-- Chair smash -------------------------------------------------------------------------
+
+-- Short particle puff: wood splinters when a chair breaks, white dust when it rebuilds.
+local function puff(position: Vector3, color: Color3, count: number)
+	local part = Instance.new("Part")
+	part.Name = "ChairPuff"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.Transparency = 1
+	part.Size = Vector3.one
+	part.Position = position
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	emitter.Color = ColorSequence.new(color)
+	emitter.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1.2), NumberSequenceKeypoint.new(1, 2.8) })
+	emitter.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.15), NumberSequenceKeypoint.new(1, 1) })
+	emitter.Lifetime = NumberRange.new(0.35, 0.7)
+	emitter.Speed = NumberRange.new(6, 12)
+	emitter.SpreadAngle = Vector2.new(180, 180)
+	emitter.Rate = 0
+	emitter.Parent = part
+	part.Parent = workspace
+	emitter:Emit(count)
+	Debris:AddItem(part, 1.5)
+end
+
+-- Knocks the loser's chair back and breaks it into its separate pieces (the chair parts are
+-- individually anchored, so unanchoring them is the break). Remembers where everything was.
+function Station:BreakChair(c: Contestant, away: Vector3, force: number)
+	local chair = c.Seat.Parent :: Instance
+	if self.BrokenChairs[chair] then
+		return
+	end
+	local state = {}
+	for _, part in chair:GetDescendants() do
+		if part:IsA("BasePart") then
+			state[part] = { CFrame = part.CFrame, CanCollide = part.CanCollide, Group = part.CollisionGroup }
+		end
+	end
+	self.BrokenChairs[chair] = state
+	c.Seat.Disabled = true -- nobody can sit in the wreck
+	puff(c.Seat.Position, Color3.fromRGB(196, 150, 104), 22)
+
+	local side = away:Cross(Vector3.yAxis)
+	for part in state do
+		part.Anchored = false
+		part.CanCollide = true
+		part.CollisionGroup = Ragdoll.DEBRIS_GROUP
+		if part:CanSetNetworkOwnership() then
+			part:SetNetworkOwner(nil)
+		end
+		part.AssemblyLinearVelocity = away * force * (0.75 + math.random() * 0.5)
+			+ side * (math.random() - 0.5) * force * 0.6
+			+ Vector3.yAxis * (14 + math.random() * 16)
+		part.AssemblyAngularVelocity = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 30
+	end
+end
+
+-- Snaps every broken chair at this station back together.
+function Station:RestoreChairs()
+	for chair, state in self.BrokenChairs do
+		-- Nothing may still be attached to a piece (a stray seat weld would drag a body along).
+		for _, inst in chair:GetDescendants() do
+			if inst:IsA("JointInstance") and inst.Name == "SeatWeld" then
+				inst:Destroy()
+			end
+		end
+		for part, saved in state do
+			if part.Parent then
+				part.Anchored = true
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
+				part.CFrame = saved.CFrame
+				part.CanCollide = saved.CanCollide
+				part.CollisionGroup = saved.Group
+			end
+		end
+		local seat = chair:FindFirstChildWhichIsA("Seat")
+		if seat then
+			seat.Disabled = false
+			puff(seat.Position + Vector3.new(0, 0.5, 0), Color3.new(1, 1, 1), 14)
+		end
+	end
+	table.clear(self.BrokenChairs)
+end
+
 -- Puts a contestant back in their chair after a ragdoll. Returns false if they're gone.
 function Station:Reseat(c: Contestant): boolean
 	local humanoid = c.Humanoid
 	if not humanoid.Parent or humanoid.Health <= 0 or not c.Character.Parent then
 		return false
 	end
+	-- Clear any leftover weld (from a body the seat grabbed mid-ragdoll) so the seat is free.
+	for _, weld in c.Seat:GetChildren() do
+		if weld.Name == "SeatWeld" and weld:IsA("JointInstance") then
+			local part1 = weld.Part1
+			local owner = part1 and part1:FindFirstAncestorOfClass("Model")
+			local ownerHumanoid = owner and owner:FindFirstChildOfClass("Humanoid")
+			if not ownerHumanoid or ownerHumanoid == humanoid or ownerHumanoid.Health <= 0 then
+				weld:Destroy()
+			end
+		end
+	end
 	if c.Seat.Occupant and c.Seat.Occupant ~= humanoid then
 		return false
 	end
 	c.Character:PivotTo(c.Seat.CFrame + Vector3.new(0, 3, 0))
 	local started = os.clock()
-	while c.Seat.Occupant ~= humanoid and os.clock() - started < 1.5 do
+	while c.Seat.Occupant ~= humanoid and os.clock() - started < 2.5 do
 		if c.Seat.Occupant == nil then
+			-- Re-place every try: a client that hadn't finished standing up may have drifted.
+			c.Character:PivotTo(c.Seat.CFrame + Vector3.new(0, 3, 0))
 			c.Seat:Sit(humanoid)
 		end
-		task.wait(0.05)
+		task.wait(0.1)
 	end
 	-- New SeatWeld, so forget the old swivel base.
 	c.BaseC0 = nil
 	c.Angle = 0
 	return c.Seat.Occupant == humanoid
+end
+
+-- The attacker's aim submission. Returns true if the player is the one aiming at this station.
+function Station:SetAim(player: Player, yaw: number, pitch: number): boolean
+	local attacker = self.AimAttacker
+	if not self.AimOpen or not attacker or attacker.Player ~= player then
+		return false
+	end
+	if self.AimChoice == nil then
+		local a = Config.Aim
+		self.AimChoice = {
+			Yaw = math.clamp(yaw, -a.MaxYaw, a.MaxYaw),
+			Pitch = math.clamp(pitch, a.MinPitch, a.MaxPitch),
+		}
+	end
+	return true
+end
+
+-- Lets the attacker swing the launch arc around (or picks one for a bot). Nil if the match aborted.
+function Station:ReadAim(winner: Contestant, loser: Contestant, away: Vector3): Aim?
+	if not winner.Player then
+		if not self:Wait(Config.Aim.BotThinkSeconds) then
+			return nil
+		end
+		return { Yaw = math.random(-35, 35), Pitch = math.random(20, 55) }
+	end
+	local head = loser.Character:FindFirstChild("Head") :: BasePart?
+	self.AimChoice = nil
+	self.AimAttacker = winner
+	self.AimOpen = true
+	self:Send(winner, "Aim", {
+		seconds = Config.Aim.Seconds,
+		origin = if head then head.Position else loser.Character:GetPivot().Position,
+		away = away,
+	})
+	local deadline = os.clock() + Config.Aim.Seconds + 0.75
+	while self.AimChoice == nil and os.clock() < deadline do
+		if not self:Wait(0.03) then
+			self.AimOpen = false
+			self.AimAttacker = nil
+			return nil
+		end
+	end
+	self.AimOpen = false
+	self.AimAttacker = nil
+	return self.AimChoice or { Yaw = 0 }
 end
 
 -- Waits for the attacker's meter tap (or picks one for a bot). Returns nil if the match aborted.
@@ -495,8 +646,27 @@ function Station:DoHit(winner: Contestant, loser: Contestant): (boolean, boolean
 			victim = loser.Character,
 		})
 	end
-	if not self:Turn(loser, Config.TurnDegrees, Config.TurnSeconds) then
+	-- The loser stays facing the attacker and cowers, hands up, begging (posed on every client).
+	FxRemote:FireAllClients("Cower", loser.Character)
+	if not self:Wait(Config.TurnSeconds) then
 		return false, false
+	end
+
+	-- Straight back from the attacker is yaw 0; the attacker swings the launch arc from there.
+	local from = winner.Character:GetPivot().Position
+	local to = loser.Character:GetPivot().Position
+	local away = Vector3.new(to.X - from.X, 0, to.Z - from.Z)
+	away = if away.Magnitude > 0.01 then away.Unit else Vector3.xAxis
+	local aim = self:ReadAim(winner, loser, away)
+	if not aim then
+		return false, false
+	end
+	local aimDir = CFrame.Angles(0, math.rad(aim.Yaw), 0):VectorToWorldSpace(away)
+	-- Same launch speed, pointed along the aim; an unaimed pitch keeps the tier's own angle.
+	local function aimed(out: number, up: number): Vector3
+		local speed = math.sqrt(out * out + up * up)
+		local pitch = if aim.Pitch then math.rad(aim.Pitch) else math.atan2(up, out)
+		return aimDir * (speed * math.cos(pitch)) + Vector3.yAxis * (speed * math.sin(pitch))
 	end
 
 	local power = self:ReadPower(winner)
@@ -516,39 +686,51 @@ function Station:DoHit(winner: Contestant, loser: Contestant): (boolean, boolean
 
 	if tier.Id == "Bad" then
 		FxRemote:FireAllClients("Whiff", loser.Character, winner.Character)
-		if not self:Wait(tuning.After) or not self:Turn(loser, 0, Config.TurnSeconds) then
+		if not self:Wait(tuning.After) then
 			return false, false
 		end
 		self:ReturnPan()
 		return true, false
 	end
 
-	FxRemote:FireAllClients("Impact", loser.Character, winner.Character, tier.Id)
+	-- A full bar (MAX) is a launch on another level: much farther, longer in the air.
+	local isMax = tier.Id == "Launch" and power >= Config.MaxLaunch.Power
+	FxRemote:FireAllClients("Impact", loser.Character, winner.Character, tier.Id, isMax)
 	if not self:Wait(tuning.HitStop) then
 		return false, false
 	end
 
 	if tuning.Ragdoll then
-		local from = winner.Character:GetPivot().Position
-		local to = loser.Character:GetPivot().Position
-		local away = Vector3.new(to.X - from.X, 0, to.Z - from.Z)
-		away = if away.Magnitude > 0.01 then away.Unit else Vector3.xAxis
 		local velocity, spin
-		if tier.Id == "Launch" then
+		if isMax then
+			velocity = aimed(Config.MaxLaunch.Out, Config.MaxLaunch.Up)
+		elseif tier.Id == "Launch" then
 			local k = math.clamp((power - 0.75) / 0.25, 0, 1)
 			local s = Config.LaunchSpeed
-			velocity = away * (s.MinOut + (s.MaxOut - s.MinOut) * k) + Vector3.yAxis * (s.MinUp + (s.MaxUp - s.MinUp) * k)
-			spin = away:Cross(Vector3.yAxis) * -(8 + 6 * k)
+			velocity = aimed(s.MinOut + (s.MaxOut - s.MinOut) * k, s.MinUp + (s.MaxUp - s.MinUp) * k)
 		else
-			-- Crumple forward out of the chair.
-			velocity = away * 9 + Vector3.yAxis * 4
-			spin = away:Cross(Vector3.yAxis) * -3
+			-- Knocked back out of the chair (along the aim), with a little backward roll.
+			velocity = aimed(Config.KnockSpeed.Out, Config.KnockSpeed.Up)
+			spin = aimDir:Cross(Vector3.yAxis) * -3
 		end
 		self.Unseated[loser] = true
+		-- Switch the seat off first so it can't grab the limp body back in the instant before it breaks.
+		loser.Seat.Disabled = true
 		Ragdoll.start(loser.Character, velocity, spin)
-		local waited = self:Wait(tuning.Ragdoll)
+		if tier.Id == "Launch" then
+			-- Spiral through the air head-first like a thrown football.
+			Ragdoll.spiral(loser.Character, Config.Spiral.Rate, Config.Spiral.MaxSeconds)
+		end
+		-- A player's own client runs their humanoid state; tell it to go limp too, or it stays stuck
+		-- in its old "seated" state and freezes in a sitting pose when it gets the body back.
+		self:Send(loser, "Ragdoll", { active = true })
+		local chairForce = if isMax then Config.MaxLaunch.ChairBreak else Config.ChairBreak[tier.Id]
+		self:BreakChair(loser, aimDir, chairForce or Config.ChairBreak.Hard)
+		local waited = self:Wait(if isMax then Config.MaxLaunch.Ragdoll else tuning.Ragdoll)
 		Ragdoll.stop(loser.Character, loser.Player)
-		task.wait(0.1)
+		self:Send(loser, "Ragdoll", { active = false })
+		self:RestoreChairs()
+		task.wait(0.35) -- let the client stand back up before seating it
 		local reseated = self:Reseat(loser)
 		self.Unseated[loser] = nil
 		if not waited then
@@ -563,7 +745,7 @@ function Station:DoHit(winner: Contestant, loser: Contestant): (boolean, boolean
 			return false, false
 		end
 	else
-		if not self:Wait(tuning.After) or not self:Turn(loser, 0, Config.TurnSeconds) then
+		if not self:Wait(tuning.After) then
 			return false, false
 		end
 	end
@@ -609,13 +791,37 @@ function Station:PlayRounds(): Contestant?
 			end
 		else
 			FxRemote:FireAllClients("Think", self:Characters(), trend.Emoji, trend.Color)
+			-- Everyone's copy of both avatars acts the trend out (dancing, clapping, holding a bottle...).
+			FxRemote:FireAllClients("Act", self:Characters(), trend.Id, seconds, self.TrendData)
 			for _, c in contestants do
 				self:Send(c, "Play", { trend = trend.Id, data = self.TrendData, seconds = seconds })
 			end
-			-- Done as soon as every real player has submitted, or when time (plus grace) runs out.
+			-- Bots decide their score now and perform it at a believable moment (flip, tap).
+			self.RoundId += 1
+			local round = self.RoundId
+			local botPending = 0
+			for _, c in contestants do
+				if not c.Player then
+					local score = Trends.bot(trend.Id, self.TrendData)
+					local at = Trends.botActTime(trend.Id, score, self.TrendData)
+					if at then
+						botPending += 1
+						task.delay(at, function()
+							botPending -= 1
+							if self.RoundId == round and self.ChoosingOpen and self.Choices[c] == nil then
+								self.Choices[c] = score
+								FxRemote:FireAllClients("Did", c.Character, trend.Id, score)
+							end
+						end)
+					else
+						self.Choices[c] = score
+					end
+				end
+			end
+			-- Done once every real player has submitted and the bots have acted, or when time runs out.
 			local deadline = os.clock() + seconds + Config.SubmitGraceSeconds
 			while os.clock() < deadline do
-				local waiting = false
+				local waiting = botPending > 0
 				for _, c in contestants do
 					if c.Player and self.Choices[c] == nil then
 						waiting = true
@@ -693,7 +899,9 @@ function Station:RunMatch()
 	for _, c in self.Contestants do
 		self:Send(c, "Start", {
 			opponent = (c.Opponent :: Contestant).Name,
-			opponentUserId = if (c.Opponent :: Contestant).Player then ((c.Opponent :: Contestant).Player :: Player).UserId else nil,
+			opponentUserId = if (c.Opponent :: Contestant).Player
+				then ((c.Opponent :: Contestant).Player :: Player).UserId
+				else nil,
 			hitsToWin = Config.HitsToWin,
 		})
 	end
@@ -723,6 +931,7 @@ function Station:RunMatch()
 	end
 
 	self:ReturnPan()
+	self:RestoreChairs()
 	self.Contestants = nil
 	self:RemoveNpc()
 	self.Running = false

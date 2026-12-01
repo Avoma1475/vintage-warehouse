@@ -2,8 +2,13 @@
 --   * spring-driven poses layered over the sit animation (fist pumps, the throw, wind-up, chop,
 --     follow-through, laughing, head-clutch), with anticipation/hold/settle timing from the
 --     Animation Deep Dive notes and a hit-stop freeze on contact
---   * thinking "?" bubbles, the thrown-hand bubbles, the comic CLANG burst, dizzy stars, a white hit
+--   * thinking "?" bubbles, the thrown-hand bubbles, dizzy stars, a white hit
 --     flash and camera shake.
+--   * HARD / LAUNCH extras: shockwave, sparks, impact sound, and for anyone close a manga-style
+--     impact frame (white flash + speed lines) and a colour punch.
+--   * the local player's side of the ragdoll (their own client runs their humanoid state).
+local Debris = game:GetService("Debris")
+local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -15,7 +20,9 @@ local Motion = require(script.Parent.Motion)
 local Style = require(script.Parent.Style)
 local CameraShake = require(script.Parent.CameraShake)
 
-local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local Fx: RemoteEvent = Remotes:WaitForChild("Fx")
+local MatchRemote: RemoteEvent = Remotes:WaitForChild("Match")
 local localPlayer = Players.LocalPlayer
 
 local MatchFx = {}
@@ -46,6 +53,8 @@ local JOINTS = {
 	LeftArm = { "LeftUpperArm", "LeftShoulder" },
 	Neck = { "Head", "Neck" },
 	Waist = { "UpperTorso", "Waist" },
+	RightElbow = { "RightLowerArm", "RightElbow" },
+	LeftElbow = { "LeftLowerArm", "LeftElbow" },
 }
 
 local function joint(character: Model?, which: string): Joint?
@@ -103,6 +112,11 @@ local function rest(character: Model?, freq: number?)
 		pose(character, which, Vector3.zero, 0.85, freq or 3)
 	end
 end
+
+-- Shared with TrendActs, which drives the same spring poses while players act out a trend.
+MatchFx.JOINTS = JOINTS
+MatchFx.pose = pose
+MatchFx.rest = rest
 
 RunService.Stepped:Connect(function(_, dt)
 	local now = os.clock()
@@ -226,73 +240,6 @@ end
 ------------------------------------------------------------------------------------------------
 -- Impact effects
 ------------------------------------------------------------------------------------------------
-local IMPACT_WORDS = {
-	Normal = { "CLANG!", "BONK!", "DONG!", "CLONK!", "PANG!" },
-	Hard = { "WHAM!!", "KRAKK!!", "THWACK!!", "SMASH!!" },
-	Launch = { "YEET!!!", "KA-BOOM!", "HOME RUN!", "SEE YA!!" },
-	Bad = { "WHIFF!", "WOOSH...", "MISS!" },
-}
-local BURST_LOOK = {
-	Normal = { Size = 4.4, Outer = Style.Colors.Gold, Inner = Style.Colors.Rock },
-	Hard = { Size = 5.6, Outer = Color3.fromRGB(255, 132, 44), Inner = Style.Colors.Rock },
-	Launch = { Size = 7, Outer = Style.Colors.Gold, Inner = Color3.fromRGB(150, 96, 255) },
-	Bad = { Size = 3.6, Outer = Color3.fromRGB(205, 210, 225), Inner = Color3.fromRGB(120, 126, 150) },
-}
-
-local function comicBurst(victim: Model, tier: string?)
-	local head = victim:FindFirstChild("Head") :: BasePart?
-	if not head then
-		return
-	end
-	local look = BURST_LOOK[tier or "Normal"] or BURST_LOOK.Normal
-	local words = IMPACT_WORDS[tier or "Normal"] or IMPACT_WORDS.Normal
-	-- Pinned where the hit happened (not to the head), so a launched body flies out from behind it.
-	local anchor = Style.new("Part", {
-		Name = "BurstAnchor",
-		Anchored = true,
-		CanCollide = false,
-		CanQuery = false,
-		CanTouch = false,
-		Transparency = 1,
-		Size = Vector3.new(0.2, 0.2, 0.2),
-		CFrame = head.CFrame,
-		Parent = workspace,
-	})
-	local gui = Style.new("BillboardGui", {
-		Size = UDim2.fromScale(look.Size, look.Size),
-		StudsOffset = Vector3.new(math.random(-10, 10) / 10, 2, 0),
-		LightInfluence = 0,
-		Adornee = anchor,
-		MaxDistance = 120,
-	})
-	local group = Style.new("CanvasGroup", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Rotation = math.random(-14, 14),
-		Parent = gui,
-	})
-	local scale = Style.new("UIScale", { Scale = 0.2, Parent = group })
-	Style.burst({ Color = look.Outer, Size = UDim2.fromScale(1, 1), Parent = group, Points = 4 })
-	Style.burst({ Color = look.Inner, Size = UDim2.fromScale(0.72, 0.72), Parent = group, Points = 3 })
-	Style.text({
-		Size = UDim2.fromScale(0.9, 0.34),
-		Position = UDim2.fromScale(0.5, 0.5),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Text = words[math.random(1, #words)],
-		ZIndex = 5,
-		Parent = group,
-	}, 4)
-	gui.Parent = anchor
-	Motion.target(scale, 0.4, 5, { Scale = 1 })
-	task.delay(0.55, function()
-		Motion.target(group, 1, 2.5, { GroupTransparency = 1 })
-		Motion.target(gui, 1, 1.5, { StudsOffset = gui.StudsOffset + Vector3.new(0, 1.2, 0) })
-	end)
-	task.delay(1.4, function()
-		anchor:Destroy()
-	end)
-end
-
 local function dizzyStars(victim: Model)
 	local head = victim:FindFirstChild("Head") :: BasePart?
 	if not head then
@@ -331,7 +278,7 @@ local function dizzyStars(victim: Model)
 			star.Position = UDim2.fromScale(0.5 + math.cos(a) * 0.38, 0.5 + math.sin(a) * 0.28)
 			star.TextTransparency = 1 - fade
 			star.Rotation = t * 240
-			;(star:FindFirstChildOfClass("UIStroke") :: UIStroke).Transparency = 1 - fade
+			(star:FindFirstChildOfClass("UIStroke") :: UIStroke).Transparency = 1 - fade
 		end
 	end)
 end
@@ -366,6 +313,41 @@ end
 ------------------------------------------------------------------------------------------------
 -- Sequences
 ------------------------------------------------------------------------------------------------
+-- The loser waiting for the pan: leans back, chin tucked, both hands up in front of their face,
+-- trembling and shaking their head no, with a begging bubble. Runs until stopCower.
+local cowering: { [Model]: number } = setmetatable({}, { __mode = "k" }) :: any
+local cowerCount = 0
+
+local function cower(victim: Model)
+	cowerCount += 1
+	local my = cowerCount
+	cowering[victim] = my
+	bubble(victim, Style.Colors.Card, "🙏", true)
+	pose(victim, "Waist", Vector3.new(14, 0, 0), 0.7, 5)
+	task.spawn(function()
+		local t0 = os.clock()
+		while cowering[victim] == my and victim.Parent do
+			local t = os.clock() - t0
+			local tremble = math.sin(t * 38) * 4
+			-- Upper arms forward and in, forearms folded up so the hands cover the face.
+			pose(victim, "RightArm", Vector3.new(100 + tremble, 0, -28), 0.6, 12)
+			pose(victim, "LeftArm", Vector3.new(100 - tremble, 0, 28), 0.6, 12)
+			pose(victim, "RightElbow", Vector3.new(75, 0, 0), 0.7, 10)
+			pose(victim, "LeftElbow", Vector3.new(75, 0, 0), 0.7, 10)
+			pose(victim, "Neck", Vector3.new(-20 + tremble * 0.5, math.sin(t * 6) * 12, 0), 0.6, 10)
+			task.wait(1 / 30)
+		end
+	end)
+end
+
+local function stopCower(character: Model)
+	if cowering[character] then
+		cowering[character] = nil
+		pose(character, "RightElbow", Vector3.zero, 0.8, 5)
+		pose(character, "LeftElbow", Vector3.zero, 0.8, 5)
+	end
+end
+
 local function pump(character: Model, beat: number)
 	bubble(character, Style.Colors.Card, "?", true)
 	-- Bubble text should be navy on the white bubble
@@ -483,21 +465,277 @@ local function launchTrail(victim: Model)
 	end)
 end
 
+------------------------------------------------------------------------------------------------
+-- Big-hit extras (HARD and LAUNCH)
+------------------------------------------------------------------------------------------------
+local BIG_HIT = {
+	Hard = {
+		Ring = 12,
+		Sparks = 28,
+		Flash = 0.55, -- starting transparency of the white flash (lower = brighter)
+		Lines = 0,
+		Punch = 0.6, -- colour punch strength
+		Sounds = { { "rbxasset://sounds/ouch.ogg", 0.9 } },
+	},
+	Launch = {
+		Ring = 24,
+		Sparks = 60,
+		Flash = 0.15,
+		Lines = 34,
+		Punch = 1,
+		Sounds = { { "rbxasset://sounds/impact_explosion_03.mp3", 0.8 }, { "rbxasset://sounds/ouch.ogg", 1 } },
+	},
+	-- Full-bar LAUNCH: everything turned up, plus a second shockwave.
+	Max = {
+		Ring = 40,
+		Sparks = 120,
+		Flash = 0,
+		Lines = 60,
+		Punch = 1.5,
+		Sounds = {
+			{ "rbxasset://sounds/impact_explosion_03.mp3", 1 },
+			{ "rbxasset://sounds/impact_explosion_03.mp3", 0.6 },
+			{ "rbxasset://sounds/ouch.ogg", 1 },
+		},
+	},
+}
+local CLOSE_ENOUGH = 45 -- studs: screen effects for anyone this close (players always get them)
+
+-- Runs fn(alpha) every frame for `seconds`, alpha going 0 -> 1, then calls done.
+local function animate(seconds: number, fn: (number) -> (), done: (() -> ())?)
+	local t0 = os.clock()
+	local conn
+	conn = RunService.RenderStepped:Connect(function()
+		local alpha = math.clamp((os.clock() - t0) / seconds, 0, 1)
+		fn(alpha)
+		if alpha >= 1 then
+			conn:Disconnect()
+			if done then
+				done()
+			end
+		end
+	end)
+end
+
+local function fxPart(props: { [string]: any }): BasePart
+	local part = Style.new("Part", {
+		Anchored = true,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+		CastShadow = false,
+	})
+	for k, v in props do
+		(part :: any)[k] = v
+	end
+	part.Parent = workspace
+	return part
+end
+
+-- Expanding force-field bubble plus a flat neon ring along the ground.
+local function shockwave(position: Vector3, size: number)
+	local dome = fxPart({
+		Shape = Enum.PartType.Ball,
+		Material = Enum.Material.ForceField,
+		Color = Color3.fromRGB(255, 230, 160),
+		Size = Vector3.one,
+		Position = position,
+	})
+	local ring = fxPart({
+		Shape = Enum.PartType.Cylinder,
+		Material = Enum.Material.Neon,
+		Color = Color3.fromRGB(255, 250, 235),
+		Size = Vector3.new(0.15, 1, 1),
+		CFrame = CFrame.new(position.X, position.Y - 1.5, position.Z) * CFrame.Angles(0, 0, math.rad(90)),
+		Transparency = 0.2,
+	})
+	animate(0.45, function(alpha)
+		local eased = 1 - (1 - alpha) ^ 3
+		dome.Size = Vector3.one * (1 + eased * size)
+		dome.Transparency = alpha
+		local d = 1 + eased * size * 1.6
+		ring.Size = Vector3.new(0.15, d, d)
+		ring.Transparency = 0.2 + 0.8 * alpha
+	end, function()
+		dome:Destroy()
+		ring:Destroy()
+	end)
+end
+
+local function sparks(position: Vector3, count: number)
+	local part = fxPart({ Transparency = 1, Size = Vector3.one, Position = position })
+	local emitter = Style.new("ParticleEmitter", {
+		Texture = "rbxasset://textures/particles/sparkles_main.dds",
+		Color = ColorSequence.new(Color3.fromRGB(255, 236, 140), Color3.fromRGB(255, 120, 40)),
+		LightEmission = 1,
+		Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.9), NumberSequenceKeypoint.new(1, 0) }),
+		Lifetime = NumberRange.new(0.3, 0.65),
+		Speed = NumberRange.new(28, 55),
+		Drag = 5,
+		SpreadAngle = Vector2.new(180, 180),
+		Rate = 0,
+		Parent = part,
+	})
+	emitter:Emit(count)
+	Debris:AddItem(part, 1)
+end
+
+local function sound(position: Vector3, id: string, volume: number)
+	local part = fxPart({ Transparency = 1, Size = Vector3.one, Position = position })
+	local s = Style.new("Sound", {
+		SoundId = id,
+		Volume = volume,
+		RollOffMaxDistance = 140,
+		PlaybackSpeed = 0.95 + math.random() * 0.1,
+		Parent = part,
+	})
+	s:Play()
+	Debris:AddItem(part, 4)
+end
+
+-- Manga impact frame: white flash with black speed lines rushing out from the middle.
+local impactGui: ScreenGui? = nil
+local function impactFrame(flash: number, lineCount: number)
+	if not impactGui or not impactGui.Parent then
+		impactGui = Style.new("ScreenGui", {
+			Name = "ImpactFrame",
+			IgnoreGuiInset = true,
+			ResetOnSpawn = false,
+			DisplayOrder = 50,
+			Parent = localPlayer:WaitForChild("PlayerGui"),
+		})
+	end
+	local gui = impactGui :: ScreenGui
+	local white = Style.new("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = flash,
+		BorderSizePixel = 0,
+		Parent = gui,
+	})
+	local view = workspace.CurrentCamera.ViewportSize
+	local reach = math.max(view.X, view.Y)
+	local lines = {}
+	for i = 1, lineCount do
+		local angle = (i / lineCount) * math.pi * 2 + (math.random() - 0.5) * 0.15
+		local inner = reach * (0.22 + math.random() * 0.12)
+		local outer = reach * 0.85
+		local mid = (inner + outer) / 2
+		lines[i] = Style.new("Frame", {
+			Size = UDim2.fromOffset(math.random(2, 7), outer - inner),
+			Position = UDim2.new(0.5, math.cos(angle) * mid, 0.5, math.sin(angle) * mid),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Rotation = math.deg(angle) + 90,
+			BackgroundColor3 = Style.Navy,
+			BackgroundTransparency = 0.1,
+			BorderSizePixel = 0,
+			Parent = gui,
+		})
+	end
+	animate(0.3, function(alpha)
+		white.BackgroundTransparency = flash + (1 - flash) * alpha
+		for _, line in lines do
+			line.BackgroundTransparency = 0.1 + 0.9 * alpha
+		end
+	end, function()
+		white:Destroy()
+		for _, line in lines do
+			line:Destroy()
+		end
+	end)
+end
+
+-- Saturation/contrast kick on the map's ColorCorrection that eases back.
+local punchToken = 0
+local punchBase: { Saturation: number, Contrast: number, TintColor: Color3 }? = nil
+local function colorPunch(strength: number)
+	local cc = Lighting:FindFirstChildOfClass("ColorCorrectionEffect")
+	if not cc then
+		return
+	end
+	punchBase = punchBase or { Saturation = cc.Saturation, Contrast = cc.Contrast, TintColor = cc.TintColor }
+	local base = punchBase :: { Saturation: number, Contrast: number, TintColor: Color3 }
+	punchToken += 1
+	local my = punchToken
+	local hot = Color3.fromRGB(255, 226, 196)
+	animate(0.6, function(alpha)
+		if punchToken ~= my then
+			return
+		end
+		local k = (1 - alpha) ^ 2 * strength
+		cc.Saturation = base.Saturation + 0.45 * k
+		cc.Contrast = base.Contrast + 0.35 * k
+		cc.TintColor = base.TintColor:Lerp(hot, k)
+	end)
+end
+
+local function bigHit(victim: Model, attacker: Model, tier: string, isMax: boolean?)
+	local spec = BIG_HIT[if isMax then "Max" else tier]
+	local head = victim:FindFirstChild("Head") :: BasePart?
+	if not spec or not head then
+		return
+	end
+	local at = head.Position
+	shockwave(at, spec.Ring)
+	if isMax then
+		task.delay(0.12, function()
+			shockwave(at, spec.Ring * 1.6)
+		end)
+	end
+	sparks(at, spec.Sparks)
+	for _, entry in spec.Sounds do
+		sound(at, entry[1], entry[2])
+	end
+	local me = localPlayer.Character
+	if me == victim or me == attacker or distanceToLocal(victim) < CLOSE_ENOUGH then
+		impactFrame(spec.Flash, spec.Lines)
+		colorPunch(spec.Punch)
+	end
+end
+
+------------------------------------------------------------------------------------------------
+-- Local ragdoll: the server limps the body, but a player's humanoid state runs on their own client.
+------------------------------------------------------------------------------------------------
+local limp = false
+local function localRagdoll(active: boolean)
+	if active == limp then
+		return
+	end
+	limp = active
+	local character = localPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+	-- While limp: no sitting in chairs you fly through, no standing back up on your own.
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, not active)
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, not active)
+	if active then
+		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+	else
+		humanoid.PlatformStand = false
+		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+end
+
 -- Hit-stop and shake per tier (shake shapes after RbxCameraShaker's Bump / Explosion presets).
 local IMPACT = {
 	Normal = { Stop = 0.07, Victim = { 2.4, 0.25, 0.5 }, Attacker = { 1.4, 0.12, 0.35 } },
 	Hard = { Stop = 0.1, Victim = { 3.6, 0.4, 0.7 }, Attacker = { 2.2, 0.2, 0.5 } },
 	Launch = { Stop = 0.13, Victim = { 5, 0.6, 0.9 }, Attacker = { 3.4, 0.35, 0.8 } },
+	Max = { Stop = 0.13, Victim = { 7, 0.9, 1.2 }, Attacker = { 5, 0.6, 1 } },
 }
 
-local function impact(victim: Model, attacker: Model, tier: string?)
+local function impact(victim: Model, attacker: Model, tier: string?, isMax: boolean?)
 	local t = tier or "Normal"
-	local spec = IMPACT[t] or IMPACT.Normal
+	local spec = IMPACT[if isMax then "Max" else t] or IMPACT.Normal
+	stopCower(victim)
+	clearBubble(victim)
 	-- Hit-stop: freeze both bodies on the contact pose for a few frames.
 	freeze(attacker, spec.Stop)
 	freeze(victim, spec.Stop)
 	hitFlash(victim)
-	comicBurst(victim, t)
+	bigHit(victim, attacker, t, isMax)
 
 	local me = localPlayer.Character
 	local shake = if me == victim then spec.Victim elseif me == attacker then spec.Attacker else nil
@@ -525,7 +763,8 @@ end
 
 -- The swing misses: the victim turns the tables and laughs, the attacker slumps.
 local function whiff(victim: Model, attacker: Model)
-	comicBurst(victim, "Bad")
+	stopCower(victim)
+	clearBubble(victim)
 	pose(attacker, "RightArm", Vector3.new(30, 0, 6), 0.8, 3)
 	pose(attacker, "Neck", Vector3.new(-28, 0, 0), 0.8, 3)
 	pose(attacker, "Waist", Vector3.new(-10, 0, 0), 0.8, 3)
@@ -554,18 +793,32 @@ function MatchFx.start()
 			end
 		elseif kind == "Rest" then
 			for _, character in a do
+				stopCower(character)
 				clearBubble(character)
 				rest(character)
 			end
+		elseif kind == "Cower" then
+			cower(a)
 		elseif kind == "Swing" then
 			task.spawn(swing, a, c, d, e)
 		elseif kind == "Impact" then
-			impact(a, b, c)
-			MatchFx.Impact:Fire(a, b, c or "Normal")
+			impact(a, b, c, d)
+			MatchFx.Impact:Fire(a, b, c or "Normal", d == true)
 		elseif kind == "Whiff" then
 			whiff(a, b)
 			MatchFx.Whiff:Fire(a, b)
 		end
+	end)
+	MatchRemote.OnClientEvent:Connect(function(kind: string, data)
+		if kind == "Ragdoll" then
+			localRagdoll(data.active)
+		elseif kind == "End" or kind == "Abort" then
+			localRagdoll(false) -- never leave the player stuck limp if a match stops mid-ragdoll
+		end
+	end)
+	-- A respawned character starts with every state enabled.
+	localPlayer.CharacterAdded:Connect(function()
+		limp = false
 	end)
 end
 

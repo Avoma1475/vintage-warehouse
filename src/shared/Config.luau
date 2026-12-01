@@ -45,13 +45,59 @@ Config.HitTiers = {
 	Bad = { Windup = 0.42, Swing = 0.16, HitStop = 0, After = 1.4 },
 	Normal = { Windup = 0.5, Swing = 0.1, HitStop = 0.07, After = 1.6 },
 	Hard = { Windup = 0.62, Swing = 0.09, HitStop = 0.1, Ragdoll = 2.3, After = 0.5 },
-	Launch = { Windup = 0.78, Swing = 0.08, HitStop = 0.13, Ragdoll = 3.0, After = 0.5 },
+	Launch = { Windup = 0.78, Swing = 0.08, HitStop = 0.13, Ragdoll = 3.4, After = 0.5 },
 }
--- Launch speed (studs/s): Min at 75 % power, Max at 100 %.
-Config.LaunchSpeed = { MinOut = 48, MaxOut = 78, MinUp = 62, MaxUp = 88 }
-
--- How far the loser swivels away in their chair (degrees).
-Config.TurnDegrees = 165
+-- Launch speed (studs/s): Min at 75 % power, Max at 100 %. Max carries about 95 studs, clearing the
+-- hedge from the outer tables but staying well inside the lawn.
+Config.LaunchSpeed = { MinOut = 70, MaxOut = 105, MinUp = 70, MaxUp = 90 }
+-- MAX: a LAUNCH with a full bar (Power or more) sends them REALLY far, about 380 studs, out past the
+-- hedges onto the open lawn. Ragdoll = seconds before they're put back in their chair.
+Config.MaxLaunch = { Power = 0.96, Out = 250, Up = 150, Ragdoll = 5.5, ChairBreak = 60 }
+-- LAUNCH bodies spiral head-first like a thrown football (rad/s around the flight path) until
+-- they land or MaxSeconds pass.
+Config.Spiral = { Rate = 16, MaxSeconds = 3 }
+-- Before the power meter the attacker aims the hit: Yaw = degrees left/right of straight back,
+-- Pitch = launch height angle. Unaimed hits use each tier's natural angle.
+Config.Aim = {
+	Seconds = 6, -- time to aim before it locks in by itself
+	MaxYaw = 70,
+	MinPitch = 10,
+	MaxPitch = 75,
+	DefaultPitch = 35, -- where the arc starts
+	PreviewSpeed = 220, -- speed used to draw the aim line (higher = straighter; the meter sets the real speed)
+	PreviewLength = 36, -- studs of aim line drawn
+	BotThinkSeconds = 0.9,
+}
+-- Slams into any surface (studs/s into it): blood from BloodMinSpeed; on the ground, a crater
+-- and torn-up lawn from TearMinSpeed, and a trench carved along fast skids. Built on each client.
+-- Blood and damage clear after their Seconds; MaxParts caps how many effect parts exist at once.
+Config.Gore = {
+	BloodMinSpeed = 18,
+	TearMinSpeed = 55,
+	SkidMinSpeed = 30, -- horizontal speed a sliding body needs to keep carving the trench
+	SkidMaxSeconds = 0.9, -- the trench stops carving after this long
+	Droplets = { Min = 12, Max = 46 }, -- blood droplets per slam (light -> hardest)
+	SplatSeconds = 30,
+	GougeSeconds = 45,
+	MaxParts = 900,
+}
+-- Voxel destruction where a body slams into a wall (house, hedges, any plain block in the map).
+-- Size = voxel cube size; Radius/Depth (studs) scale from a light slam to the hardest one.
+Config.Voxel = {
+	MinSpeed = 35, -- studs/s into the wall to break it
+	Size = 1,
+	MinRadius = 1.2,
+	MaxRadius = 2.6,
+	MinDepth = 0.6,
+	MaxDepth = 1.6,
+	MaxDebris = 24, -- cubes that fly off per hit (the rest of the knocked-out ones just vanish)
+	RestoreSeconds = 45, -- a wall repairs itself this long after its last hit
+}
+-- HARD hits knock the loser backwards out of the chair (studs/s).
+Config.KnockSpeed = { Out = 26, Up = 20 }
+-- Ragdolling hits smash the loser's chair; pieces fly back at about this speed (studs/s).
+-- The chair rebuilds itself before the loser is put back in it.
+Config.ChairBreak = { Hard = 22, Launch = 38 }
 
 Config.Choices = { "Rock", "Paper", "Scissors" }
 Config.Icons = {
@@ -59,6 +105,9 @@ Config.Icons = {
 	Paper = "✋",
 	Scissors = "✌️",
 }
+
+-- How far the map's pan sits above the grass on the tabletop; the server lowers it to the ground.
+Config.PanTableHeight = 3.32
 
 -- Pan held at one short end, sticking out past the hand along the arm.
 Config.PanGrip = CFrame.new(0, -1.45, 0) * CFrame.Angles(math.rad(90), 0, 0)

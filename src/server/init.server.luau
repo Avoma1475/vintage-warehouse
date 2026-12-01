@@ -29,6 +29,19 @@ Remotes.Choose.OnServerEvent:Connect(function(player, value)
 	end
 end)
 
+-- The attacker's aim (yaw, pitch in degrees) before the power meter.
+Remotes.Aim.OnServerEvent:Connect(function(player, yaw, pitch)
+	if type(yaw) ~= "number" or type(pitch) ~= "number" or yaw ~= yaw or pitch ~= pitch then
+		return
+	end
+	for _, station in stations do
+		if station:SetAim(player, yaw, pitch) then
+			return
+		end
+	end
+end)
+
+require(script.GroundFx).start()
 require(script.DevTest).start()
 
 print(`[TrendRoulette] server started with {#stations} tables`)

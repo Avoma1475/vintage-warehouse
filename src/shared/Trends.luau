@@ -2,7 +2,7 @@
 -- result is a single score per player; the server compares scores, the winner swings the pan.
 --   RPS        choice string        (classic rules)
 --   BottleFlip miss distance 0..1   lower wins  (0 = dead centre of the meter)
---   Dance      seconds to finish    lower wins  (timeout = Seconds + arrows left)
+--   Dance      rhythm score         higher wins (arrows scroll up; points per hit by timing)
 --   BeatDrop   reaction seconds     lower wins  (FALSE_START / NO_TAP are sentinels)
 --   Clap       clap count           higher wins
 local Config = require(script.Parent.Config)
@@ -37,7 +37,7 @@ Trends.List = {
 		Id = "Dance",
 		Name = "Dance Challenge",
 		Emoji = "💃",
-		Hint = "Hit the arrows in order!",
+		Hint = "Hit each arrow as it reaches the top!",
 		Color = Color3.fromRGB(254, 44, 85),
 	},
 	{
@@ -65,16 +65,25 @@ end
 Trends.LAND = 0.12 -- BottleFlip: miss distance that still lands the bottle (the green zone)
 Trends.GOOD = 0.4 -- BottleFlip: yellow zone
 Trends.FLIP_SECONDS = 5
-Trends.DANCE_SECONDS = 7
-Trends.DANCE_LENGTH = 6
-Trends.DANCE_PENALTY = 0.4 -- seconds added per wrong arrow
+-- Dance: a short rhythm chart. Lanes are Left, Down, Up, Right.
+Trends.DANCE_LANES = { "Left", "Down", "Up", "Right" }
+Trends.DANCE_LEAD_IN = 1.2 -- seconds before the first arrow reaches the targets
+Trends.DANCE_SONG = 6.5 -- seconds of arrows
+Trends.DANCE_STEP = 0.25 -- eighth notes at 120 BPM
+Trends.DANCE_TAIL = 0.8 -- seconds after the last arrow before the round ends
+-- Timing windows (seconds off the beat, either side) and their points, best first.
+Trends.DANCE_JUDGE = {
+	{ Window = 0.045, Name = "PERFECT!", Points = 350 },
+	{ Window = 0.09, Name = "GREAT", Points = 200 },
+	{ Window = 0.135, Name = "GOOD", Points = 100 },
+	{ Window = 0.18, Name = "OK", Points = 50 },
+}
+Trends.DANCE_MISS_WINDOW = 0.18
 Trends.DROP_WINDOW = 2 -- seconds after the drop you still have to tap
 Trends.FALSE_START = 9
 Trends.NO_TAP = 5
 Trends.CLAP_SECONDS = 5
 Trends.CLAP_MAX_RATE = 16 -- claps per second a human can't beat; anything above is clamped
-Trends.ARROWS = { "Left", "Up", "Right", "Down" }
-
 function Trends.get(id: string): Trend
 	return byId[id]
 end
@@ -95,11 +104,26 @@ function Trends.setup(id: string): { [string]: any }
 	if id == "BottleFlip" then
 		return { speed = 0.9 + math.random() * 0.5 } -- meter sweeps per second
 	elseif id == "Dance" then
-		local sequence = {}
-		for i = 1, Trends.DANCE_LENGTH do
-			sequence[i] = Trends.ARROWS[math.random(1, #Trends.ARROWS)]
+		-- Chart: { time, lane } on the eighth-note grid. Busier toward the end; never the same lane
+		-- twice on back-to-back eighths so it stays playable on one hand.
+		local notes = {}
+		local lastLane, lastTime = 0, -1
+		local t = Trends.DANCE_LEAD_IN
+		while t < Trends.DANCE_LEAD_IN + Trends.DANCE_SONG do
+			local onBeat = (t - Trends.DANCE_LEAD_IN) % 0.5 < 0.01
+			local progress = (t - Trends.DANCE_LEAD_IN) / Trends.DANCE_SONG
+			local chance = if onBeat then 0.85 else 0.25 + 0.35 * progress
+			if math.random() < chance then
+				local lane = math.random(1, 4)
+				if lane == lastLane and t - lastTime < 0.3 then
+					lane = lane % 4 + 1
+				end
+				table.insert(notes, { t, lane })
+				lastLane, lastTime = lane, t
+			end
+			t += Trends.DANCE_STEP
 		end
-		return { sequence = sequence }
+		return { notes = notes }
 	elseif id == "BeatDrop" then
 		return { drop = 1.6 + math.random() * 2.4 }
 	end
@@ -113,7 +137,8 @@ function Trends.seconds(id: string, data: { [string]: any }): number
 	elseif id == "BottleFlip" then
 		return Trends.FLIP_SECONDS
 	elseif id == "Dance" then
-		return Trends.DANCE_SECONDS
+		local last = data.notes[#data.notes]
+		return (if last then last[1] else Trends.DANCE_LEAD_IN) + Trends.DANCE_TAIL
 	elseif id == "BeatDrop" then
 		return data.drop + Trends.DROP_WINDOW
 	end
@@ -126,8 +151,6 @@ function Trends.worst(id: string): any
 		return RPS.random()
 	elseif id == "BottleFlip" then
 		return 1
-	elseif id == "Dance" then
-		return Trends.DANCE_SECONDS + Trends.DANCE_LENGTH
 	elseif id == "BeatDrop" then
 		return Trends.NO_TAP
 	end
@@ -135,13 +158,27 @@ function Trends.worst(id: string): any
 end
 
 -- Bots are decent but beatable.
-function Trends.bot(id: string, _data: { [string]: any }): any
+function Trends.bot(id: string, data: { [string]: any }): any
 	if id == "RPS" then
 		return RPS.random()
 	elseif id == "BottleFlip" then
 		return 0.04 + math.random() ^ 0.8 * 0.5
 	elseif id == "Dance" then
-		return 2.6 + math.random() * 2.4
+		-- Rolls a judgement per arrow; lands around 55-60 % of a perfect score.
+		local score = 0
+		for _ in data.notes do
+			local roll = math.random()
+			if roll < 0.32 then
+				score += Trends.DANCE_JUDGE[1].Points
+			elseif roll < 0.62 then
+				score += Trends.DANCE_JUDGE[2].Points
+			elseif roll < 0.78 then
+				score += Trends.DANCE_JUDGE[3].Points
+			elseif roll < 0.86 then
+				score += Trends.DANCE_JUDGE[4].Points
+			end
+		end
+		return score
 	elseif id == "BeatDrop" then
 		if math.random() < 0.1 then
 			return Trends.FALSE_START
@@ -149,6 +186,20 @@ function Trends.bot(id: string, _data: { [string]: any }): any
 		return 0.24 + math.random() * 0.3
 	end
 	return math.random(30, 60)
+end
+
+-- When (seconds into the round) a bot visibly performs its score, for trends with a visible moment;
+-- nil means the bot just has its score (dancing and clapping are shown the whole time anyway).
+function Trends.botActTime(id: string, score: any, data: { [string]: any }): number?
+	if id == "BottleFlip" then
+		return 1 + math.random() * 2.8
+	elseif id == "BeatDrop" then
+		if score >= Trends.FALSE_START then
+			return 0.4 + math.random() * data.drop * 0.7
+		end
+		return data.drop + score
+	end
+	return nil
 end
 
 -- Validates a client submission. `elapsed` is server time since the round started.
@@ -162,7 +213,7 @@ function Trends.sanitize(id: string, value: any, data: { [string]: any }, elapse
 	if id == "BottleFlip" then
 		return math.clamp(value, 0, 1)
 	elseif id == "Dance" then
-		return math.clamp(value, 0.6, Trends.DANCE_SECONDS + Trends.DANCE_LENGTH)
+		return math.clamp(math.floor(value), 0, #data.notes * Trends.DANCE_JUDGE[1].Points)
 	elseif id == "BeatDrop" then
 		-- A real tap after the drop can't reach the server before the drop time has passed.
 		if value >= Trends.FALSE_START or elapsed < data.drop - 0.25 then
@@ -183,7 +234,7 @@ function Trends.resolve(id: string, a: any, b: any): number
 	if a == b then
 		return 0
 	end
-	local higherWins = id == "Clap"
+	local higherWins = id == "Clap" or id == "Dance"
 	if (a > b) == higherWins then
 		return 1
 	end
@@ -197,11 +248,7 @@ function Trends.format(id: string, score: any): string
 	elseif id == "BottleFlip" then
 		return `{100 - math.floor(score * 100 + 0.5)}%`
 	elseif id == "Dance" then
-		if score > Trends.DANCE_SECONDS then
-			local left = math.floor(score - Trends.DANCE_SECONDS + 0.5)
-			return `{Trends.DANCE_LENGTH - left}/{Trends.DANCE_LENGTH}`
-		end
-		return string.format("%.2fs", score)
+		return `{score}`
 	elseif id == "BeatDrop" then
 		if score >= Trends.FALSE_START then
 			return "EARLY!"

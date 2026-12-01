@@ -10,7 +10,8 @@
         "$className": "Folder",
         "Choose": { "$className": "RemoteEvent" },
         "Match": { "$className": "RemoteEvent" },
-        "Fx": { "$className": "RemoteEvent" }
+        "Fx": { "$className": "RemoteEvent" },
+        "Aim": { "$className": "RemoteEvent" }
       }
     },
     "ServerScriptService": {

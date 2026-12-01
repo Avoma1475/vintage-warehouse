@@ -29,6 +29,11 @@ local savedType = Enum.CameraType.Custom
 local fovKick = 0
 local session = 0
 
+-- Follow camera tuning.
+local TRACK_FRAME = 11 -- half the visible height (studs) at the body; bigger = wider shot
+local TRACK_MAX_DISTANCE = 42 -- dolly after the body past this distance
+local TRACK_MIN_HEIGHT = 8 -- stay at least this far above the body
+
 -- Letterbox ------------------------------------------------------------------------------------
 local bars: { Frame } = {}
 local barGui: ScreenGui? = nil
@@ -72,10 +77,20 @@ RunService:BindToRenderStep("RPSCineCam", Enum.RenderPriority.Camera.Value, func
 	local fovGoal = targetFov
 	if mode == "Track" and trackPart and trackPart.Parent then
 		local at = trackPart.Position
+		-- Dolly after the body if it gets far, and stay above it so we look down on the flight.
+		local offset = trackFrom - at
+		local desired = trackFrom
+		if offset.Magnitude > TRACK_MAX_DISTANCE then
+			desired = at + offset.Unit * TRACK_MAX_DISTANCE
+		end
+		desired = Vector3.new(desired.X, math.max(desired.Y, at.Y + TRACK_MIN_HEIGHT), desired.Z)
+		-- Catch up harder the further behind we are (a MAX launch moves ~250 studs/s).
+		local behind = math.max(offset.Magnitude - TRACK_MAX_DISTANCE, 0)
+		trackFrom = trackFrom:Lerp(desired, 1 - math.exp(-(2.5 + behind * 0.12) * dt))
 		goal = CFrame.lookAt(trackFrom, at)
-		-- Zoom so the body stays a similar size on screen as it flies away.
+		-- Zoom gently so the body stays roughly a quarter of the screen tall, never a close-up.
 		local distance = (at - trackFrom).Magnitude
-		fovGoal = math.clamp(math.deg(2 * math.atan(5.5 / math.max(distance, 1))), 16, 60)
+		fovGoal = math.clamp(math.deg(2 * math.atan(TRACK_FRAME / math.max(distance, 1))), 40, 70)
 	end
 	camera.CFrame = camera.CFrame:Lerp(goal, alpha)
 	fovKick *= math.exp(-7 * dt)
@@ -175,18 +190,31 @@ function CineCam.overShoulder(attacker: Model, victim: Model): (CFrame?, number)
 	return CFrame.lookAt(from, v.Position + Vector3.yAxis * 0.2), 46
 end
 
--- In front of the victim's (turned-away) face, attacker looming behind them.
+-- Over the cowering victim's shoulder, looking at the attacker raising the pan.
 function CineCam.dreadShot(attacker: Model, victim: Model): (CFrame?, number)
 	local a, v = head(attacker), head(victim)
 	if not a or not v then
 		return nil, 50
 	end
-	local away = flat(v.Position - a.Position) -- the way the victim now faces
-	local right = away:Cross(Vector3.yAxis)
-	-- Off to the side so the attacker winding up shows over the victim's shoulder.
-	local from = v.Position + away * 7.5 + right * 3.4 + Vector3.yAxis * 0.9
-	local look = v.Position:Lerp(a.Position, 0.4) + Vector3.yAxis * 0.5
-	return CFrame.lookAt(from, look), 46
+	local facing = flat(a.Position - v.Position) -- the victim faces the attacker
+	local right = facing:Cross(Vector3.yAxis)
+	local from = v.Position - facing * 3.2 + right * 2.2 + Vector3.yAxis * 1.3
+	local look = a.Position:Lerp(v.Position, 0.25) + Vector3.yAxis * 0.4
+	return CFrame.lookAt(from, look), 50
+end
+
+-- Where the follow camera sits after a big hit: raised, behind the attacker's side of the table
+-- and off to whichever side the camera is already on, so the body flies away from it, never at it.
+function CineCam.followSpot(attacker: Model, victim: Model): Vector3?
+	local a, v = head(attacker), head(victim)
+	if not a or not v then
+		return nil
+	end
+	local away = flat(v.Position - a.Position)
+	local side = away:Cross(Vector3.yAxis)
+	local mid = (a.Position + v.Position) / 2
+	local sign = if (workspace.CurrentCamera.CFrame.Position - mid):Dot(side) < 0 then -1 else 1
+	return v.Position - away * 10 + side * sign * 16 + Vector3.yAxis * 11
 end
 
 -- Wide side view of both, used for the swing itself.

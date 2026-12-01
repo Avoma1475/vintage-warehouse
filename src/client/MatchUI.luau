@@ -631,7 +631,7 @@ local function onReveal(data)
 	if outcome == "win" then
 		color, title, sub = Style.Colors.Win, "YOU WIN!", "Grab that pan!"
 	elseif outcome == "lose" then
-		color, title, sub = Style.Colors.Lose, "OUCH...", "Turn around!"
+		color, title, sub = Style.Colors.Lose, "YOU LOSE", "Brace yourself!"
 	else
 		color, title, sub = Style.Colors.Tie, "TIE!", "Spin again!"
 	end

@@ -49,7 +49,7 @@ local function onHit(data)
 	if data.role == "attacker" then
 		shoot(CineCam.overShoulder, 2.6)
 	else
-		-- Wait for the chair to swivel away, then frame the victim's face with the attacker behind.
+		-- Over the cowering victim's shoulder, looking up at the attacker winding up.
 		task.delay(Config.TurnSeconds * 0.8, function()
 			if token == my then
 				shoot(CineCam.dreadShot, 2.4)
@@ -76,25 +76,27 @@ local function onPower(data)
 	end)
 end
 
-local function onImpact(victim: Model, _attacker: Model, tier: string)
+local function onImpact(victim: Model, _attacker: Model, tier: string, isMax: boolean)
 	local moment = current
 	if not moment or moment.Victim ~= victim then
 		return
 	end
 	local camera = workspace.CurrentCamera
+	-- Follow from a raised spot out of the flight path (falls back to where the camera is).
+	local followFrom = CineCam.followSpot(moment.Attacker, victim) or camera.CFrame.Position
 	if tier == "Launch" then
-		CineCam.punch(16)
+		CineCam.punch(if isMax then 26 else 16)
 		local torso = victim:FindFirstChild("UpperTorso") or victim:FindFirstChild("HumanoidRootPart")
 		if torso and torso:IsA("BasePart") then
-			-- Stay where we are and swing + zoom to follow them through the air.
+			-- Glide up to the follow spot and swing + zoom to follow them through the air.
 			local my = token
 			task.delay(Config.HitTiers.Launch.HitStop, function()
 				if token == my then
-					CineCam.track(torso, camera.CFrame.Position, 7)
+					CineCam.track(torso, followFrom, 5)
 				end
 			end)
 		end
-		finishLater(Config.HitTiers.Launch.Ragdoll - 0.3)
+		finishLater((if isMax then Config.MaxLaunch.Ragdoll else Config.HitTiers.Launch.Ragdoll) - 0.3)
 	elseif tier == "Hard" then
 		CineCam.punch(9)
 		local torso = victim:FindFirstChild("UpperTorso")
@@ -102,7 +104,7 @@ local function onImpact(victim: Model, _attacker: Model, tier: string)
 			local my = token
 			task.delay(Config.HitTiers.Hard.HitStop, function()
 				if token == my then
-					CineCam.track(torso, camera.CFrame.Position, 4)
+					CineCam.track(torso, followFrom, 4)
 				end
 			end)
 		end

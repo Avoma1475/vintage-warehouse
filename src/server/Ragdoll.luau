@@ -4,7 +4,23 @@
 -- torque so limbs flop with weight instead of spaghetti (RagdollService / Nevermore notes in the
 -- vault). The server takes network ownership while ragdolled so launches look the same for
 -- everyone, then hands the body back.
+-- Ragdolled bodies sit in their own collision group so they pass through smashed chair pieces
+-- (otherwise a body starting inside its chair fights the chair's geometry and jitters).
+local PhysicsService = game:GetService("PhysicsService")
+local RunService = game:GetService("RunService")
+
 local Ragdoll = {}
+
+Ragdoll.GROUP = "Ragdolled"
+Ragdoll.DEBRIS_GROUP = "ChairDebris"
+for _, group in { Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP } do
+	if not PhysicsService:IsCollisionGroupRegistered(group) then
+		PhysicsService:RegisterCollisionGroup(group)
+	end
+end
+PhysicsService:CollisionGroupSetCollidable(Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP, false)
+-- Chair pieces start overlapping each other; letting them collide would make them explode apart.
+PhysicsService:CollisionGroupSetCollidable(Ragdoll.DEBRIS_GROUP, Ragdoll.DEBRIS_GROUP, false)
 
 -- [joint name] = { cone degrees, twist degrees }
 local LIMITS: { [string]: { number } } = {
@@ -25,11 +41,43 @@ local LIMITS: { [string]: { number } } = {
 }
 local FRICTION = 6
 
+-- The pan hits the head, so the head leads and the extremities trail behind (a whip, not a plank).
+local WHIP: { [string]: number } = {
+	Head = 1.25,
+	UpperTorso = 1.12,
+	LeftUpperArm = 0.95,
+	RightUpperArm = 0.95,
+	LeftLowerArm = 0.9,
+	RightLowerArm = 0.9,
+	LeftHand = 0.85,
+	RightHand = 0.85,
+	LeftUpperLeg = 0.92,
+	RightUpperLeg = 0.92,
+	LeftLowerLeg = 0.86,
+	RightLowerLeg = 0.86,
+	LeftFoot = 0.8,
+	RightFoot = 0.8,
+}
+-- Fired when a ragdolled body slams into anything (ground, a wall, a table):
+-- (character, position, surfaceNormal, impactSpeed into the surface, velocity before impact, the part hit).
+-- GroundFx relays it to clients.
+Ragdoll.Slam = Instance.new("BindableEvent")
+local SLAM_MIN = 15 -- studs/s: speed lost in one step, and speed into the surface, to count
+
+-- Grippy, dead-weight limbs: skid to a stop on the grass instead of bouncing and rolling forever.
+local LIMB_FRICTION = 0.9
+local LIMB_ELASTICITY = 0.02
+
 type Saved = {
 	Joints: { Instance },
 	Collide: { [BasePart]: boolean },
+	Groups: { [BasePart]: string },
+	Physics: { [BasePart]: PhysicalProperties | false },
+	RootMassless: boolean,
 	Sockets: { Instance },
 	Made: { Instance },
+	SeatWatch: RBXScriptConnection?,
+	GroundWatch: RBXScriptConnection?,
 }
 local saved: { [Model]: Saved } = {}
 
@@ -64,18 +112,49 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 	if not humanoid or not root then
 		return
 	end
-	local state: Saved = { Joints = {}, Collide = {}, Sockets = {}, Made = {} }
+	local state: Saved = {
+		Joints = {},
+		Collide = {},
+		Groups = {},
+		Physics = {},
+		RootMassless = root.Massless,
+		Sockets = {},
+		Made = {},
+	}
 	saved[character] = state
 
-	-- Out of the chair.
-	local seat = humanoid.SeatPart
-	if seat then
-		local weld = seat:FindFirstChild("SeatWeld")
-		if weld then
-			weld:Destroy()
+	-- Out of the chair, and stay out: any seat the limp body brushes (its own or another table's)
+	-- would otherwise weld it straight back in.
+	local function unweld(seat: BasePart)
+		for _, weld in seat:GetChildren() do
+			if
+				weld.Name == "SeatWeld"
+				and weld:IsA("JointInstance")
+				and weld.Part1
+				and weld.Part1:IsDescendantOf(character)
+			then
+				weld:Destroy()
+			end
 		end
 	end
+	local seat = humanoid.SeatPart
+	if seat then
+		unweld(seat)
+	end
 	humanoid.Sit = false
+	-- A seat grabbing the body mid-flight is still parenting its weld when this fires; Roblox refuses
+	-- to delete it then, so remove it a moment later.
+	state.SeatWatch = humanoid:GetPropertyChangedSignal("SeatPart"):Connect(function()
+		local grabbed = humanoid.SeatPart
+		if grabbed then
+			task.defer(function()
+				if saved[character] == state then
+					unweld(grabbed)
+					humanoid.Sit = false
+				end
+			end)
+		end
+	end)
 	humanoid.PlatformStand = true
 	humanoid.AutoRotate = false
 
@@ -96,11 +175,21 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 				socket.MaxFrictionTorque = FRICTION
 				socket.Parent = j.Parent
 				table.insert(state.Sockets, socket)
+				-- Joined parts overlap at the joint; letting them collide makes the body jitter.
+				local p0, p1 = a0.Parent, a1.Parent
+				if p0 and p1 and p0:IsA("BasePart") and p1:IsA("BasePart") then
+					local noCollide = Instance.new("NoCollisionConstraint")
+					noCollide.Name = "RagdollNoCollide"
+					noCollide.Part0 = p0
+					noCollide.Part1 = p1
+					noCollide.Parent = p0
+					table.insert(state.Made, noCollide)
+				end
 				if made then
 					table.insert(state.Made, made)
 					table.insert(state.Made, a1)
 				end
-				;(j :: any).Enabled = false
+				(j :: any).Enabled = false
 				table.insert(state.Joints, j)
 			end
 		end
@@ -108,12 +197,26 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 
 	-- Limbs collide so the body lands on the grass instead of sinking through it.
 	for _, part in character:GetDescendants() do
-		if part:IsA("BasePart") and part ~= root and part.Parent == character then
-			state.Collide[part] = part.CanCollide
-			part.CanCollide = true
+		if part:IsA("BasePart") then
+			state.Groups[part] = part.CollisionGroup
+			part.CollisionGroup = Ragdoll.GROUP
+			if part ~= root and part.Parent == character then
+				state.Collide[part] = part.CanCollide
+				part.CanCollide = true
+				state.Physics[part] = part.CustomPhysicalProperties or false
+				part.CustomPhysicalProperties = PhysicalProperties.new(
+					part.CurrentPhysicalProperties.Density,
+					LIMB_FRICTION,
+					LIMB_ELASTICITY,
+					1,
+					100
+				)
+			end
 		end
 	end
 	root.CanCollide = false
+	-- The invisible root box shouldn't drag the centre of mass around.
+	root.Massless = true
 
 	for _, part in character:GetDescendants() do
 		if part:IsA("BasePart") and part:CanSetNetworkOwnership() then
@@ -124,16 +227,107 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
 	end)
 
-	if velocity then
-		for _, part in character:GetDescendants() do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = velocity
-				if spin then
-					part.AssemblyAngularVelocity = spin
-				end
+	-- Watch for slams: moving fast, then a sudden stop. Look along the old velocity for what we hit
+	-- (walls), then straight down (ground), and use that surface's normal.
+	local torso = (character:FindFirstChild("UpperTorso") or root) :: BasePart
+	local slamParams = RaycastParams.new()
+	slamParams.FilterType = Enum.RaycastFilterType.Exclude
+	slamParams.FilterDescendantsInstances = { character }
+	slamParams.CollisionGroup = Ragdoll.GROUP
+	local previous = torso.AssemblyLinearVelocity
+	local lastSlam = 0
+	state.GroundWatch = RunService.Heartbeat:Connect(function()
+		local now = torso.AssemblyLinearVelocity
+		local change = (now - previous).Magnitude
+		if previous.Magnitude > SLAM_MIN and change > SLAM_MIN * 0.6 and os.clock() - lastSlam > 0.3 then
+			local hit = workspace:Raycast(torso.Position, previous.Unit * 6, slamParams)
+				or workspace:Raycast(torso.Position, Vector3.new(0, -5, 0), slamParams)
+			local into = if hit then -previous:Dot(hit.Normal) else 0
+			if hit and into > SLAM_MIN then
+				lastSlam = os.clock()
+				Ragdoll.Slam:Fire(character, hit.Position, hit.Normal, into, previous, hit.Instance)
 			end
 		end
+		previous = now
+	end)
+
+	if velocity then
+		-- Tumble as one body around its centre of mass: each part moves at v + spin x r, so the
+		-- whole figure rotates together instead of every limb spinning on its own axis.
+		local parts = {}
+		local mass, weighted = 0, Vector3.zero
+		for _, part in character:GetChildren() do
+			if part:IsA("BasePart") and part ~= root then
+				table.insert(parts, part)
+				local m = part:GetMass()
+				mass += m
+				weighted += part.Position * m
+			end
+		end
+		local center = if mass > 0 then weighted / mass else root.Position
+		local omega = spin or Vector3.zero
+		for _, part in parts do
+			part.AssemblyLinearVelocity = velocity * (WHIP[part.Name] or 1) + omega:Cross(part.Position - center)
+			part.AssemblyAngularVelocity = omega
+		end
 	end
+end
+
+-- Football spiral: steers the torso so the head points along the flight path and spins it around
+-- that axis; the limbs trail on their sockets. Lets go on landing (ground just below while
+-- falling), after `maxSeconds`, or when the ragdoll stops.
+function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
+	local state = saved[character]
+	local torso = character:FindFirstChild("UpperTorso") :: BasePart?
+	if not state or not torso then
+		return
+	end
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "SpiralAttachment"
+	attachment.Parent = torso
+	local align = Instance.new("AlignOrientation")
+	align.Name = "Spiral"
+	align.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	align.Attachment0 = attachment
+	align.RigidityEnabled = false
+	align.MaxTorque = math.huge
+	align.MaxAngularVelocity = math.huge
+	align.Responsiveness = 60
+	align.CFrame = torso.CFrame
+	align.Parent = torso
+	table.insert(state.Made, align)
+	table.insert(state.Made, attachment)
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { character }
+	params.CollisionGroup = Ragdoll.GROUP -- ignores flying chair pieces
+
+	local angle = 0
+	local started = os.clock()
+	local conn
+	conn = RunService.Heartbeat:Connect(function(dt)
+		local elapsed = os.clock() - started
+		if saved[character] ~= state or not align.Parent or elapsed > maxSeconds then
+			conn:Disconnect()
+			align:Destroy()
+			return
+		end
+		local velocity = torso.AssemblyLinearVelocity
+		if elapsed > 0.25 and velocity.Y <= 0 and workspace:Raycast(torso.Position, Vector3.new(0, -4, 0), params) then
+			conn:Disconnect()
+			align:Destroy() -- landed: tumble and skid naturally from here
+			return
+		end
+		if velocity.Magnitude < 3 then
+			return
+		end
+		angle += rate * dt
+		local up = velocity.Unit
+		local right = up:Cross(Vector3.yAxis)
+		right = if right.Magnitude > 0.05 then right.Unit else Vector3.xAxis
+		align.CFrame = CFrame.fromMatrix(Vector3.zero, right, up) * CFrame.Angles(0, angle, 0)
+	end)
 end
 
 -- Stiffen back up. Pass the owning player (nil for bots) to give physics ownership back.
@@ -143,6 +337,26 @@ function Ragdoll.stop(character: Model, player: Player?)
 		return
 	end
 	saved[character] = nil
+	if state.SeatWatch then
+		state.SeatWatch:Disconnect()
+	end
+	if state.GroundWatch then
+		state.GroundWatch:Disconnect()
+	end
+	for part, group in state.Groups do
+		if part.Parent then
+			part.CollisionGroup = group
+		end
+	end
+	for part, physics in state.Physics do
+		if part.Parent then
+			part.CustomPhysicalProperties = if physics then physics else nil
+		end
+	end
+	local rootPart = character:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if rootPart then
+		rootPart.Massless = state.RootMassless
+	end
 	for _, socket in state.Sockets do
 		socket:Destroy()
 	end
