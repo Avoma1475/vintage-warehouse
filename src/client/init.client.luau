@@ -4,3 +4,5 @@ local MatchUI = require(script.MatchUI)
 
 MatchFx.start()
 MatchUI.start()
+require(script.HitMoment).start()
+require(script.InviteButton).start()

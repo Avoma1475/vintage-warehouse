@@ -2,11 +2,14 @@
 -- Each round: the trend roulette spins, both players play the trend it lands on, the winner pans the loser.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Trends = require(Shared.Trends)
+local HitPower = require(Shared.HitPower)
 local Npc = require(script.Parent.Npc)
+local Ragdoll = require(script.Parent.Ragdoll)
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local MatchRemote: RemoteEvent = Remotes.Match
@@ -100,6 +103,12 @@ function Station.new(model: Model)
 	self.TrendData = {} :: { [string]: any }
 	self.LastTrend = nil :: string?
 	self.PlayStarted = 0
+	-- Power meter: only the round winner's tap counts while it's open.
+	self.MeterOpen = false
+	self.MeterAttacker = nil :: Contestant?
+	self.MeterPower = nil :: number?
+	-- Contestants allowed out of their chair mid-match (ragdolled), so it doesn't count as leaving.
+	self.Unseated = {} :: { [Contestant]: boolean }
 
 	self:BuildBoard()
 	for _, seat in self.Seats do
@@ -218,7 +227,7 @@ end
 function Station:OnSeatsChanged()
 	if self.Running then
 		for _, c in self.Contestants or {} do
-			if c.Seat.Occupant ~= c.Humanoid then
+			if c.Seat.Occupant ~= c.Humanoid and not self.Unseated[c] then
 				self.Aborted = true
 			end
 		end
@@ -248,9 +257,20 @@ end
 function Station:ScheduleNpc()
 	self.NpcToken += 1
 	local token = self.NpcToken
+	local function botsBlocked(): boolean
+		return RunService:IsStudio() and Config.Dev.NoBotsWithPlayers and #Players:GetPlayers() > 1
+	end
+	if botsBlocked() then
+		self:SetBoard("WAITING FOR A RIVAL", "Sit across to play!")
+		return
+	end
 	task.spawn(function()
 		for remaining = Config.NpcWaitSeconds, 1, -1 do
 			if self.NpcToken ~= token then
+				return
+			end
+			if botsBlocked() then
+				self:SetBoard("WAITING FOR A RIVAL", "Sit across to play!")
 				return
 			end
 			self:SetBoard("WAITING FOR A RIVAL", `A bot sits down in {remaining}`)
@@ -331,6 +351,12 @@ function Station:SetChoice(player: Player, value: any): boolean
 	end
 	for _, c in self.Contestants do
 		if c.Player == player then
+			if self.MeterOpen and self.MeterAttacker == c then
+				if type(value) == "number" and value == value and self.MeterPower == nil then
+					self.MeterPower = math.clamp(value, 0, 1)
+				end
+				return true
+			end
 			if self.ChoosingOpen and self.TrendId then
 				local clean = Trends.sanitize(self.TrendId, value, self.TrendData, os.clock() - self.PlayStarted)
 				if clean ~= nil and (self.TrendId == "RPS" or self.Choices[c] == nil) then
@@ -412,27 +438,138 @@ function Station:ResetTurns()
 	end
 end
 
-function Station:DoHit(winner: Contestant, loser: Contestant): boolean
+-- Puts a contestant back in their chair after a ragdoll. Returns false if they're gone.
+function Station:Reseat(c: Contestant): boolean
+	local humanoid = c.Humanoid
+	if not humanoid.Parent or humanoid.Health <= 0 or not c.Character.Parent then
+		return false
+	end
+	if c.Seat.Occupant and c.Seat.Occupant ~= humanoid then
+		return false
+	end
+	c.Character:PivotTo(c.Seat.CFrame + Vector3.new(0, 3, 0))
+	local started = os.clock()
+	while c.Seat.Occupant ~= humanoid and os.clock() - started < 1.5 do
+		if c.Seat.Occupant == nil then
+			c.Seat:Sit(humanoid)
+		end
+		task.wait(0.05)
+	end
+	-- New SeatWeld, so forget the old swivel base.
+	c.BaseC0 = nil
+	c.Angle = 0
+	return c.Seat.Occupant == humanoid
+end
+
+-- Waits for the attacker's meter tap (or picks one for a bot). Returns nil if the match aborted.
+function Station:ReadPower(winner: Contestant): number?
+	if not winner.Player then
+		if not self:Wait(Config.Meter.BotThinkSeconds) then
+			return nil
+		end
+		return HitPower.bot()
+	end
+	self.MeterPower = nil
+	self.MeterAttacker = winner
+	self.MeterOpen = true
+	self:Send(winner, "Meter", { seconds = Config.Meter.Seconds })
+	local deadline = os.clock() + Config.Meter.Seconds + 0.75
+	while self.MeterPower == nil and os.clock() < deadline do
+		if not self:Wait(0.03) then
+			self.MeterOpen = false
+			return nil
+		end
+	end
+	self.MeterOpen = false
+	self.MeterAttacker = nil
+	return self.MeterPower or 0.05 -- never tapped = whiff
+end
+
+-- One pan swing. Returns (ok, scored): ok is false if the match aborted; a whiff doesn't score.
+function Station:DoHit(winner: Contestant, loser: Contestant): (boolean, boolean)
 	self:GivePan(winner)
-	self:Send(winner, "Hit", { role = "attacker" })
-	self:Send(loser, "Hit", { role = "victim" })
+	for _, c in { winner, loser } do
+		self:Send(c, "Hit", {
+			role = if c == winner then "attacker" else "victim",
+			attacker = winner.Character,
+			victim = loser.Character,
+		})
+	end
 	if not self:Turn(loser, Config.TurnDegrees, Config.TurnSeconds) then
-		return false
+		return false, false
 	end
-	FxRemote:FireAllClients("Swing", winner.Character, loser.Character, Config.WindupSeconds, Config.SwingSeconds)
-	if not self:Wait(Config.WindupSeconds + Config.SwingSeconds) then
-		return false
+
+	local power = self:ReadPower(winner)
+	if not power then
+		return false, false
 	end
-	FxRemote:FireAllClients("Impact", loser.Character, winner.Character)
-	if not self:Wait(Config.HitStopSeconds + Config.AfterHitSeconds) then
-		return false
+	local tier = HitPower.tier(power)
+	local tuning = Config.HitTiers[tier.Id]
+	for _, c in { winner, loser } do
+		self:Send(c, "Power", { power = power, tier = tier.Id, attacker = c == winner })
 	end
-	if not self:Turn(loser, 0, Config.TurnSeconds) then
-		return false
+
+	FxRemote:FireAllClients("Swing", winner.Character, loser.Character, tuning.Windup, tuning.Swing, tier.Id)
+	if not self:Wait(tuning.Windup + tuning.Swing) then
+		return false, false
+	end
+
+	if tier.Id == "Bad" then
+		FxRemote:FireAllClients("Whiff", loser.Character, winner.Character)
+		if not self:Wait(tuning.After) or not self:Turn(loser, 0, Config.TurnSeconds) then
+			return false, false
+		end
+		self:ReturnPan()
+		return true, false
+	end
+
+	FxRemote:FireAllClients("Impact", loser.Character, winner.Character, tier.Id)
+	if not self:Wait(tuning.HitStop) then
+		return false, false
+	end
+
+	if tuning.Ragdoll then
+		local from = winner.Character:GetPivot().Position
+		local to = loser.Character:GetPivot().Position
+		local away = Vector3.new(to.X - from.X, 0, to.Z - from.Z)
+		away = if away.Magnitude > 0.01 then away.Unit else Vector3.xAxis
+		local velocity, spin
+		if tier.Id == "Launch" then
+			local k = math.clamp((power - 0.75) / 0.25, 0, 1)
+			local s = Config.LaunchSpeed
+			velocity = away * (s.MinOut + (s.MaxOut - s.MinOut) * k) + Vector3.yAxis * (s.MinUp + (s.MaxUp - s.MinUp) * k)
+			spin = away:Cross(Vector3.yAxis) * -(8 + 6 * k)
+		else
+			-- Crumple forward out of the chair.
+			velocity = away * 9 + Vector3.yAxis * 4
+			spin = away:Cross(Vector3.yAxis) * -3
+		end
+		self.Unseated[loser] = true
+		Ragdoll.start(loser.Character, velocity, spin)
+		local waited = self:Wait(tuning.Ragdoll)
+		Ragdoll.stop(loser.Character, loser.Player)
+		task.wait(0.1)
+		local reseated = self:Reseat(loser)
+		self.Unseated[loser] = nil
+		if not waited then
+			return false, false
+		end
+		if not reseated then
+			self.Aborted = true
+			return false, false
+		end
+		FxRemote:FireAllClients("Rest", { loser.Character })
+		if not self:Wait(tuning.After) then
+			return false, false
+		end
+	else
+		if not self:Wait(tuning.After) or not self:Turn(loser, 0, Config.TurnSeconds) then
+			return false, false
+		end
 	end
 	-- Pan goes back between the chairs; the next round's winner grabs it again.
 	self:ReturnPan()
-	return true
+	return true, true
 end
 
 function Station:PlayRounds(): Contestant?
@@ -523,16 +660,19 @@ function Station:PlayRounds(): Contestant?
 		if result ~= 0 then
 			local winner = contestants[result]
 			local loser = winner.Opponent :: Contestant
-			if not self:DoHit(winner, loser) then
+			local ok, scored = self:DoHit(winner, loser)
+			if not ok then
 				return nil
 			end
-			winner.Hits += 1
-			self:UpdateScoreBoard()
-			for _, c in contestants do
-				self:Send(c, "Score", { me = c.Hits, them = (c.Opponent :: Contestant).Hits })
-			end
-			if winner.Hits >= Config.HitsToWin then
-				return winner
+			if scored then
+				winner.Hits += 1
+				self:UpdateScoreBoard()
+				for _, c in contestants do
+					self:Send(c, "Score", { me = c.Hits, them = (c.Opponent :: Contestant).Hits })
+				end
+				if winner.Hits >= Config.HitsToWin then
+					return winner
+				end
 			end
 		end
 	end
@@ -545,6 +685,7 @@ function Station:RunMatch()
 	end
 	self.Running = true
 	self.Aborted = false
+	table.clear(self.Unseated)
 	a.Opponent = b
 	b.Opponent = a
 	self.Contestants = { a, b }

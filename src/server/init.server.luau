@@ -29,4 +29,6 @@ Remotes.Choose.OnServerEvent:Connect(function(player, value)
 	end
 end)
 
+require(script.DevTest).start()
+
 print(`[TrendRoulette] server started with {#stations} tables`)

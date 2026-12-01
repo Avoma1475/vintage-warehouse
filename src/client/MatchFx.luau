@@ -19,7 +19,8 @@ local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("
 local localPlayer = Players.LocalPlayer
 
 local MatchFx = {}
-MatchFx.Impact = Instance.new("BindableEvent") -- (victim, attacker)
+MatchFx.Impact = Instance.new("BindableEvent") -- (victim, attacker, tier)
+MatchFx.Whiff = Instance.new("BindableEvent") -- (victim, attacker)
 
 ------------------------------------------------------------------------------------------------
 -- Spring poses. Each joint's offset is an XYZ rotation in degrees springing toward a goal; every
@@ -225,18 +226,43 @@ end
 ------------------------------------------------------------------------------------------------
 -- Impact effects
 ------------------------------------------------------------------------------------------------
-local IMPACT_WORDS = { "CLANG!", "BONK!", "DONG!", "CLONK!", "PANG!" }
+local IMPACT_WORDS = {
+	Normal = { "CLANG!", "BONK!", "DONG!", "CLONK!", "PANG!" },
+	Hard = { "WHAM!!", "KRAKK!!", "THWACK!!", "SMASH!!" },
+	Launch = { "YEET!!!", "KA-BOOM!", "HOME RUN!", "SEE YA!!" },
+	Bad = { "WHIFF!", "WOOSH...", "MISS!" },
+}
+local BURST_LOOK = {
+	Normal = { Size = 4.4, Outer = Style.Colors.Gold, Inner = Style.Colors.Rock },
+	Hard = { Size = 5.6, Outer = Color3.fromRGB(255, 132, 44), Inner = Style.Colors.Rock },
+	Launch = { Size = 7, Outer = Style.Colors.Gold, Inner = Color3.fromRGB(150, 96, 255) },
+	Bad = { Size = 3.6, Outer = Color3.fromRGB(205, 210, 225), Inner = Color3.fromRGB(120, 126, 150) },
+}
 
-local function comicBurst(victim: Model)
+local function comicBurst(victim: Model, tier: string?)
 	local head = victim:FindFirstChild("Head") :: BasePart?
 	if not head then
 		return
 	end
+	local look = BURST_LOOK[tier or "Normal"] or BURST_LOOK.Normal
+	local words = IMPACT_WORDS[tier or "Normal"] or IMPACT_WORDS.Normal
+	-- Pinned where the hit happened (not to the head), so a launched body flies out from behind it.
+	local anchor = Style.new("Part", {
+		Name = "BurstAnchor",
+		Anchored = true,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+		Transparency = 1,
+		Size = Vector3.new(0.2, 0.2, 0.2),
+		CFrame = head.CFrame,
+		Parent = workspace,
+	})
 	local gui = Style.new("BillboardGui", {
-		Size = UDim2.fromScale(4.4, 4.4),
+		Size = UDim2.fromScale(look.Size, look.Size),
 		StudsOffset = Vector3.new(math.random(-10, 10) / 10, 2, 0),
 		LightInfluence = 0,
-		Adornee = head,
+		Adornee = anchor,
 		MaxDistance = 120,
 	})
 	local group = Style.new("CanvasGroup", {
@@ -246,24 +272,24 @@ local function comicBurst(victim: Model)
 		Parent = gui,
 	})
 	local scale = Style.new("UIScale", { Scale = 0.2, Parent = group })
-	Style.burst({ Color = Style.Colors.Gold, Size = UDim2.fromScale(1, 1), Parent = group, Points = 4 })
-	Style.burst({ Color = Style.Colors.Rock, Size = UDim2.fromScale(0.72, 0.72), Parent = group, Points = 3 })
+	Style.burst({ Color = look.Outer, Size = UDim2.fromScale(1, 1), Parent = group, Points = 4 })
+	Style.burst({ Color = look.Inner, Size = UDim2.fromScale(0.72, 0.72), Parent = group, Points = 3 })
 	Style.text({
 		Size = UDim2.fromScale(0.9, 0.34),
 		Position = UDim2.fromScale(0.5, 0.5),
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Text = IMPACT_WORDS[math.random(1, #IMPACT_WORDS)],
+		Text = words[math.random(1, #words)],
 		ZIndex = 5,
 		Parent = group,
 	}, 4)
-	gui.Parent = head
+	gui.Parent = anchor
 	Motion.target(scale, 0.4, 5, { Scale = 1 })
 	task.delay(0.55, function()
 		Motion.target(group, 1, 2.5, { GroupTransparency = 1 })
 		Motion.target(gui, 1, 1.5, { StudsOffset = gui.StudsOffset + Vector3.new(0, 1.2, 0) })
 	end)
 	task.delay(1.4, function()
-		gui:Destroy()
+		anchor:Destroy()
 	end)
 end
 
@@ -373,15 +399,33 @@ local function reveal(character: Model, shown: { Text: string, Color: string }?)
 	end
 end
 
-local function swing(attacker: Model, windup: number, strike: number)
+-- Wind-up size grows with the tier: bigger hit = bigger tell (Animation Deep Dive rule).
+local SWING = {
+	Bad = { Arm = 150, Waist = Vector3.new(6, -6, 0), Strike = 118 },
+	Normal = { Arm = 205, Waist = Vector3.new(14, -14, 0), Strike = 100 },
+	Hard = { Arm = 218, Waist = Vector3.new(20, -22, 0), Strike = 92 },
+	Launch = { Arm = 228, Waist = Vector3.new(26, -30, 0), Strike = 84 },
+}
+
+local function swing(attacker: Model, windup: number, strike: number, tier: string?)
+	local spec = SWING[tier or "Normal"] or SWING.Normal
 	-- Anticipation: torso counter-turns back while the pan goes up and over (Euler path passes overhead).
-	pose(attacker, "Waist", Vector3.new(14, -14, 0), 0.8, 2.2 / windup)
-	pose(attacker, "RightArm", Vector3.new(205, 0, -8), 0.78, 2.4 / windup)
+	pose(attacker, "Waist", spec.Waist, 0.8, 2.2 / windup)
+	pose(attacker, "RightArm", Vector3.new(spec.Arm, 0, -8), 0.78, 2.4 / windup)
+	pose(attacker, "LeftArm", Vector3.new(if tier == "Launch" then 60 else 20, 0, 10), 0.8, 2 / windup)
 	pose(attacker, "Neck", Vector3.new(6, 8, 0), 0.8, 3)
 	task.wait(windup)
+	if tier == "Bad" then
+		-- Lazy, slow swing that stops short.
+		pose(attacker, "RightArm", Vector3.new(spec.Strike, 0, 0), 0.9, 0.9 / strike)
+		pose(attacker, "Waist", Vector3.new(-6, 4, 0), 0.9, 0.8 / strike)
+		pose(attacker, "LeftArm", Vector3.zero, 0.9, 3)
+		return
+	end
 	-- Strike: fast, accelerating chop with the torso leading.
-	pose(attacker, "RightArm", Vector3.new(100, 0, 0), 0.62, 1.5 / strike)
-	pose(attacker, "Waist", Vector3.new(-22, 10, 0), 0.7, 1.2 / strike)
+	pose(attacker, "RightArm", Vector3.new(spec.Strike, 0, 0), 0.62, 1.5 / strike)
+	pose(attacker, "Waist", Vector3.new(-22 - (spec.Arm - 205) * 0.4, 10, 0), 0.7, 1.2 / strike)
+	pose(attacker, "LeftArm", Vector3.new(0, 0, 16), 0.7, 6)
 	pose(attacker, "Neck", Vector3.new(-8, 0, 0), 0.8, 6)
 end
 
@@ -410,34 +454,91 @@ local function ouch(victim: Model)
 	rest(victim, 2.2)
 end
 
-local function impact(victim: Model, attacker: Model)
+-- Speed-line trail behind a launched body.
+local function launchTrail(victim: Model)
+	local torso = victim:FindFirstChild("UpperTorso") or victim:FindFirstChild("Torso")
+	if not torso then
+		return
+	end
+	local a0 = Style.new("Attachment", { Position = Vector3.new(0, 0.9, 0), Parent = torso })
+	local a1 = Style.new("Attachment", { Position = Vector3.new(0, -0.9, 0), Parent = torso })
+	local trail = Style.new("Trail", {
+		Attachment0 = a0,
+		Attachment1 = a1,
+		Lifetime = 0.35,
+		MinLength = 0.05,
+		FaceCamera = true,
+		LightEmission = 0.6,
+		Color = ColorSequence.new(Color3.new(1, 1, 1), Style.Colors.Gold),
+		Transparency = NumberSequence.new(0.15, 1),
+		WidthScale = NumberSequence.new(1, 0),
+		Parent = torso,
+	})
+	task.delay(2.4, function()
+		trail.Enabled = false
+		task.wait(0.4)
+		trail:Destroy()
+		a0:Destroy()
+		a1:Destroy()
+	end)
+end
+
+-- Hit-stop and shake per tier (shake shapes after RbxCameraShaker's Bump / Explosion presets).
+local IMPACT = {
+	Normal = { Stop = 0.07, Victim = { 2.4, 0.25, 0.5 }, Attacker = { 1.4, 0.12, 0.35 } },
+	Hard = { Stop = 0.1, Victim = { 3.6, 0.4, 0.7 }, Attacker = { 2.2, 0.2, 0.5 } },
+	Launch = { Stop = 0.13, Victim = { 5, 0.6, 0.9 }, Attacker = { 3.4, 0.35, 0.8 } },
+}
+
+local function impact(victim: Model, attacker: Model, tier: string?)
+	local t = tier or "Normal"
+	local spec = IMPACT[t] or IMPACT.Normal
 	-- Hit-stop: freeze both bodies on the contact pose for a few frames.
-	freeze(attacker, Config.HitStopSeconds)
-	freeze(victim, Config.HitStopSeconds)
+	freeze(attacker, spec.Stop)
+	freeze(victim, spec.Stop)
 	hitFlash(victim)
-	comicBurst(victim)
+	comicBurst(victim, t)
 
 	local me = localPlayer.Character
-	if me == victim then
-		CameraShake.shake({ Rotation = 2.4, Position = 0.25, FadeOut = 0.5 })
-	elseif me == attacker then
-		CameraShake.shake({ Rotation = 1.4, Position = 0.12, FadeOut = 0.35 })
+	local shake = if me == victim then spec.Victim elseif me == attacker then spec.Attacker else nil
+	if shake then
+		CameraShake.shake({ Rotation = shake[1], Position = shake[2], FadeOut = shake[3] })
 	else
 		local d = distanceToLocal(victim)
-		if d < 35 then
-			CameraShake.shake({ Rotation = 0.9 * (1 - d / 35), Position = 0.06, FadeOut = 0.3 })
+		if d < 45 then
+			CameraShake.shake({ Rotation = spec.Attacker[1] * 0.7 * (1 - d / 45), Position = 0.06, FadeOut = 0.3 })
 		end
 	end
 
-	task.delay(Config.HitStopSeconds, function()
-		dizzyStars(victim)
-		task.spawn(ouch, victim)
+	task.delay(spec.Stop, function()
 		task.spawn(laugh, attacker)
+		if t == "Normal" then
+			dizzyStars(victim)
+			task.spawn(ouch, victim)
+		elseif t == "Hard" then
+			dizzyStars(victim)
+		else
+			launchTrail(victim)
+		end
+	end)
+end
+
+-- The swing misses: the victim turns the tables and laughs, the attacker slumps.
+local function whiff(victim: Model, attacker: Model)
+	comicBurst(victim, "Bad")
+	pose(attacker, "RightArm", Vector3.new(30, 0, 6), 0.8, 3)
+	pose(attacker, "Neck", Vector3.new(-28, 0, 0), 0.8, 3)
+	pose(attacker, "Waist", Vector3.new(-10, 0, 0), 0.8, 3)
+	task.delay(0.15, function()
+		task.spawn(laugh, victim)
+	end)
+	task.delay(1.2, function()
+		rest(attacker, 2.5)
 	end)
 end
 
 function MatchFx.start()
-	Fx.OnClientEvent:Connect(function(kind: string, a: any, b: any, c: any, d: any)
+	Fx.OnClientEvent:Connect(function(kind: string, a: any, b: any, c: any, d: any, e: any)
 		if kind == "Pump" then
 			for _, character in a do
 				task.spawn(pump, character, b)
@@ -457,10 +558,13 @@ function MatchFx.start()
 				rest(character)
 			end
 		elseif kind == "Swing" then
-			task.spawn(swing, a, c, d)
+			task.spawn(swing, a, c, d, e)
 		elseif kind == "Impact" then
-			impact(a, b)
-			MatchFx.Impact:Fire(a, b)
+			impact(a, b, c)
+			MatchFx.Impact:Fire(a, b, c or "Normal")
+		elseif kind == "Whiff" then
+			whiff(a, b)
+			MatchFx.Whiff:Fire(a, b)
 		end
 	end)
 end
