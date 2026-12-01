@@ -1,0 +1,6 @@
+-- Client entry point for RockPaperScissors.
+local MatchFx = require(script.MatchFx)
+local MatchUI = require(script.MatchUI)
+
+MatchFx.start()
+MatchUI.start()

@@ -1,0 +1,22 @@
+# Roblox / Rojo
+*.rbxl.lock
+*.rbxlx.lock
+/build/
+/sourcemap.json
+/Packages/
+/ServerPackages/
+/DevPackages/
+/roblox.toml.lock
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Built place file (rebuild with: rojo build -o "RockPaperScissors.rbxl")
+*.rbxl
+*.rbxlx
+
+# Studio helper cache
+.place-state.json

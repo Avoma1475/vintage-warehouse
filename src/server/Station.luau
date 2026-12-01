@@ -1,0 +1,526 @@
+-- One chair pair: seating, bot fallback and the match state machine.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local RPS = require(Shared.RPS)
+local Npc = require(script.Parent.Npc)
+
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local MatchRemote: RemoteEvent = Remotes.Match
+local FxRemote: RemoteEvent = Remotes.Fx
+
+type Contestant = {
+	Humanoid: Humanoid,
+	Character: Model,
+	Player: Player?,
+	Seat: Seat,
+	Name: string,
+	Hits: number,
+	Opponent: Contestant?,
+	BaseC0: CFrame?,
+	Angle: number,
+}
+
+local Station = {}
+Station.__index = Station
+
+local function makeContestant(seat: Seat): Contestant?
+	local humanoid = seat.Occupant
+	if not humanoid then
+		return nil
+	end
+	local character = humanoid.Parent :: Model
+	local player = Players:GetPlayerFromCharacter(character)
+	return {
+		Humanoid = humanoid,
+		Character = character,
+		Player = player,
+		Seat = seat,
+		Name = if player then player.DisplayName else character.Name,
+		Hits = 0,
+		Opponent = nil,
+		BaseC0 = nil,
+		Angle = 0,
+	}
+end
+
+local NAVY = Color3.fromRGB(28, 30, 58)
+local TITLE = Font.fromEnum(Enum.Font.LuckiestGuy)
+local BODY = Font.fromEnum(Enum.Font.FredokaOne)
+
+local function make(className: string, props: { [string]: any }, children: { Instance }?): any
+	local inst = Instance.new(className)
+	for k, v in props do
+		if k ~= "Parent" then
+			(inst :: any)[k] = v
+		end
+	end
+	for _, child in children or {} do
+		child.Parent = inst
+	end
+	if props.Parent then
+		inst.Parent = props.Parent
+	end
+	return inst
+end
+
+local function stroke(thickness: number, color: Color3?, border: boolean?): UIStroke
+	return make("UIStroke", {
+		Thickness = thickness,
+		Color = color or NAVY,
+		LineJoinMode = Enum.LineJoinMode.Round,
+		ApplyStrokeMode = if border then Enum.ApplyStrokeMode.Border else Enum.ApplyStrokeMode.Contextual,
+	})
+end
+
+local function pips(hits: number): string
+	return string.rep("●", hits) .. string.rep("○", math.max(Config.HitsToWin - hits, 0))
+end
+
+function Station.new(model: Model)
+	local self = setmetatable({}, Station)
+	self.Model = model
+	self.Seats = {
+		(model:WaitForChild("ChairA") :: Model):WaitForChild("Seat") :: Seat,
+		(model:WaitForChild("ChairB") :: Model):WaitForChild("Seat") :: Seat,
+	}
+	self.Pan = model:WaitForChild("Pan") :: Model
+	self.PanHome = self.Pan:GetPivot()
+	self.Running = false
+	self.Aborted = false
+	self.NpcToken = 0
+	self.Npc = nil :: Model?
+	self.Contestants = nil :: { Contestant }?
+	self.Choices = {} :: { [Contestant]: string }
+	self.ChoosingOpen = false
+
+	self:BuildBoard()
+	for _, seat in self.Seats do
+		self:AddSitPrompt(seat)
+		seat:GetPropertyChangedSignal("Occupant"):Connect(function()
+			self:OnSeatsChanged()
+		end)
+	end
+	self:OnSeatsChanged()
+	return self
+end
+
+-- Scoreboard floating above the chairs ------------------------------------------------
+
+function Station:BuildBoard()
+	local anchor = self.Model:WaitForChild("BoardAnchor") :: BasePart
+	local gui = make("BillboardGui", {
+		Name = "Scoreboard",
+		Size = UDim2.fromScale(8.5, 3),
+		MaxDistance = 75,
+		LightInfluence = 0,
+		StudsOffset = Vector3.new(0, 3.5, 0), -- clear of the bubbles over players' heads
+		Adornee = anchor,
+	})
+	-- Chunky white sign with a darker base, like the HUD cards.
+	make("Frame", {
+		Size = UDim2.new(1, 0, 0.62, 0),
+		Position = UDim2.fromScale(0, 0.06),
+		BackgroundColor3 = Color3.fromRGB(150, 156, 190),
+		Parent = gui,
+	}, { make("UICorner", { CornerRadius = UDim.new(0.3, 0) }), stroke(3, nil, true) })
+	local face = make("Frame", {
+		Size = UDim2.new(1, 0, 0.62, 0),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Parent = gui,
+	}, {
+		make("UICorner", { CornerRadius = UDim.new(0.3, 0) }),
+		stroke(3, nil, true),
+		make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(222, 226, 245)) }),
+	})
+	self.BoardTitle = make("TextLabel", {
+		Size = UDim2.fromScale(0.92, 0.8),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		TextScaled = true,
+		FontFace = TITLE,
+		TextColor3 = NAVY,
+		Text = "",
+		Parent = face,
+	})
+	local pill = make("Frame", {
+		Size = UDim2.fromScale(0.78, 0.3),
+		Position = UDim2.fromScale(0.5, 0.68),
+		AnchorPoint = Vector2.new(0.5, 0),
+		BackgroundColor3 = Color3.fromRGB(255, 196, 54),
+		Parent = gui,
+	}, { make("UICorner", { CornerRadius = UDim.new(1, 0) }), stroke(3, nil, true) })
+	self.BoardStatus = make("TextLabel", {
+		Size = UDim2.fromScale(0.9, 0.78),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		TextScaled = true,
+		FontFace = BODY,
+		TextColor3 = NAVY,
+		Text = "",
+		Parent = pill,
+	})
+	gui.Parent = anchor
+end
+
+function Station:SetBoard(title: string, status: string)
+	self.BoardTitle.Text = title
+	self.BoardStatus.Text = status
+end
+
+function Station:UpdateScoreBoard()
+	local c = self.Contestants
+	if not c then
+		return
+	end
+	self:SetBoard(`{c[1].Name}  VS  {c[2].Name}`, `{pips(c[1].Hits)}   {c[1].Hits} - {c[2].Hits}   {pips(c[2].Hits)}`)
+end
+
+function Station:AddSitPrompt(seat: Seat)
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = "Sit"
+	prompt.ObjectText = "Rock Paper Scissors"
+	prompt.HoldDuration = 0
+	prompt.MaxActivationDistance = 8
+	prompt.RequiresLineOfSight = false
+	prompt.Parent = seat
+	prompt.Triggered:Connect(function(player)
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if humanoid and humanoid.Health > 0 and not seat.Occupant and not humanoid.SeatPart then
+			seat:Sit(humanoid)
+		end
+	end)
+	seat:GetPropertyChangedSignal("Occupant"):Connect(function()
+		prompt.Enabled = seat.Occupant == nil
+	end)
+end
+
+-- Seating and bots ---------------------------------------------------------------------
+
+function Station:OnSeatsChanged()
+	if self.Running then
+		for _, c in self.Contestants or {} do
+			if c.Seat.Occupant ~= c.Humanoid then
+				self.Aborted = true
+			end
+		end
+		return
+	end
+
+	local a, b = self.Seats[1].Occupant, self.Seats[2].Occupant
+	if a and b then
+		self.NpcToken += 1
+		task.spawn(function()
+			self:RunMatch()
+		end)
+	elseif a or b then
+		local humanoid = a or b
+		if self.Npc and humanoid.Parent == self.Npc then
+			self:RemoveNpc()
+			return
+		end
+		self:ScheduleNpc()
+	else
+		self.NpcToken += 1
+		self:RemoveNpc()
+		self:SetBoard("ROCK PAPER SCISSORS", "Sit down to play!")
+	end
+end
+
+function Station:ScheduleNpc()
+	self.NpcToken += 1
+	local token = self.NpcToken
+	task.spawn(function()
+		for remaining = Config.NpcWaitSeconds, 1, -1 do
+			if self.NpcToken ~= token then
+				return
+			end
+			self:SetBoard("WAITING FOR A RIVAL", `A bot sits down in {remaining}`)
+			for _, seat in self.Seats do
+				local occupant = seat.Occupant
+				local player = occupant and Players:GetPlayerFromCharacter(occupant.Parent)
+				if player then
+					MatchRemote:FireClient(player, "Waiting", { seconds = remaining })
+				end
+			end
+			task.wait(1)
+		end
+		if self.NpcToken ~= token or self.Running then
+			return
+		end
+		local empty: Seat? = nil
+		for _, seat in self.Seats do
+			if not seat.Occupant then
+				empty = seat
+			end
+		end
+		if not empty then
+			return
+		end
+		local rig, humanoid = Npc.create()
+		if not rig or not humanoid or self.NpcToken ~= token or empty.Occupant then
+			if rig then
+				rig:Destroy()
+			end
+			return
+		end
+		self.Npc = rig
+		Npc.sit(rig, humanoid, empty)
+	end)
+end
+
+function Station:RemoveNpc()
+	local npc = self.Npc
+	self.Npc = nil
+	if npc then
+		npc:Destroy()
+	end
+end
+
+-- Match --------------------------------------------------------------------------------
+
+function Station:Send(c: Contestant, kind: string, data: { [string]: any })
+	if c.Player then
+		MatchRemote:FireClient(c.Player, kind, data)
+	end
+end
+
+function Station:Characters(): { Model }
+	local list = {}
+	for _, c in self.Contestants or {} do
+		table.insert(list, c.Character)
+	end
+	return list
+end
+
+-- Waits, returning false as soon as the match is aborted.
+function Station:Wait(seconds: number): boolean
+	local elapsed = 0
+	while elapsed < seconds do
+		elapsed += task.wait()
+		if self.Aborted then
+			return false
+		end
+	end
+	return true
+end
+
+function Station:SetChoice(player: Player, choice: string): boolean
+	if not self.Running or not self.Contestants then
+		return false
+	end
+	for _, c in self.Contestants do
+		if c.Player == player then
+			if self.ChoosingOpen then
+				self.Choices[c] = choice
+			end
+			return true
+		end
+	end
+	return false
+end
+
+function Station:GivePan(c: Contestant)
+	local hand = c.Character:FindFirstChild("RightHand") or c.Character:FindFirstChild("Right Arm")
+	local base = self.Pan.PrimaryPart
+	if not hand or not base then
+		return
+	end
+	for _, part in self.Pan:GetDescendants() do
+		if part:IsA("BasePart") then
+			part.Anchored = false
+			part.CanCollide = false
+			part.Massless = true
+		end
+	end
+	local weld = base:FindFirstChild("HandWeld") :: Weld? or Instance.new("Weld")
+	weld.Name = "HandWeld"
+	weld.Part0 = hand :: BasePart
+	weld.Part1 = base
+	weld.C0 = Config.PanGrip
+	weld.C1 = CFrame.identity
+	weld.Parent = base
+end
+
+function Station:ReturnPan()
+	local base = self.Pan.PrimaryPart
+	local weld = base and base:FindFirstChild("HandWeld")
+	if weld then
+		weld:Destroy()
+	end
+	for _, part in self.Pan:GetDescendants() do
+		if part:IsA("BasePart") then
+			part.Anchored = true
+		end
+	end
+	self.Pan:PivotTo(self.PanHome)
+end
+
+-- Swivels a seated contestant to `degrees` away from facing their opponent.
+function Station:Turn(c: Contestant, degrees: number, seconds: number): boolean
+	local weld = c.Seat:FindFirstChild("SeatWeld") :: Weld?
+	if not weld then
+		return false
+	end
+	c.BaseC0 = c.BaseC0 or weld.C0
+	local from, to = c.Angle, degrees
+	local elapsed = 0
+	while elapsed < seconds do
+		elapsed += task.wait()
+		if self.Aborted or not weld.Parent then
+			return false
+		end
+		local alpha = math.min(elapsed / seconds, 1)
+		alpha = 1 - (1 - alpha) ^ 2
+		c.Angle = from + (to - from) * alpha
+		-- Rotate about the seat's own up axis (SeatWeld.C0 carries a tilted rotation).
+		weld.C0 = CFrame.Angles(0, math.rad(c.Angle), 0) * (c.BaseC0 :: CFrame)
+	end
+	return true
+end
+
+function Station:ResetTurns()
+	for _, c in self.Contestants or {} do
+		local weld = c.Seat:FindFirstChild("SeatWeld") :: Weld?
+		if weld and c.BaseC0 and weld.Part1 and weld.Part1.Parent == c.Character then
+			weld.C0 = c.BaseC0
+		end
+		c.Angle = 0
+	end
+end
+
+function Station:DoHit(winner: Contestant, loser: Contestant): boolean
+	self:GivePan(winner)
+	self:Send(winner, "Hit", { role = "attacker" })
+	self:Send(loser, "Hit", { role = "victim" })
+	if not self:Turn(loser, Config.TurnDegrees, Config.TurnSeconds) then
+		return false
+	end
+	FxRemote:FireAllClients("Swing", winner.Character, loser.Character, Config.WindupSeconds, Config.SwingSeconds)
+	if not self:Wait(Config.WindupSeconds + Config.SwingSeconds) then
+		return false
+	end
+	FxRemote:FireAllClients("Impact", loser.Character, winner.Character)
+	if not self:Wait(Config.HitStopSeconds + Config.AfterHitSeconds) then
+		return false
+	end
+	if not self:Turn(loser, 0, Config.TurnSeconds) then
+		return false
+	end
+	-- Pan goes back between the chairs; the next round's winner grabs it again.
+	self:ReturnPan()
+	return true
+end
+
+function Station:PlayRounds(): Contestant?
+	local contestants = self.Contestants :: { Contestant }
+	while true do
+		if not self:Wait(Config.RoundGapSeconds) then
+			return nil
+		end
+
+		table.clear(self.Choices)
+		self.ChoosingOpen = true
+		FxRemote:FireAllClients("Pump", self:Characters(), Config.BeatSeconds)
+		for _, c in contestants do
+			self:Send(c, "Choose", { beat = Config.BeatSeconds })
+		end
+		if not self:Wait(Config.BeatSeconds * 4) then
+			return nil
+		end
+		self.ChoosingOpen = false
+
+		for _, c in contestants do
+			self.Choices[c] = self.Choices[c] or RPS.random()
+		end
+		local result = RPS.compare(self.Choices[contestants[1]], self.Choices[contestants[2]])
+		FxRemote:FireAllClients("Reveal", self:Characters(), {
+			self.Choices[contestants[1]],
+			self.Choices[contestants[2]],
+		})
+		for i, c in contestants do
+			local outcome = if result == 0 then "tie" elseif result == i then "win" else "lose"
+			self:Send(c, "Reveal", {
+				mine = self.Choices[c],
+				theirs = self.Choices[c.Opponent :: Contestant],
+				outcome = outcome,
+			})
+		end
+		if not self:Wait(Config.RevealSeconds) then
+			return nil
+		end
+		FxRemote:FireAllClients("Rest", self:Characters())
+
+		if result ~= 0 then
+			local winner = contestants[result]
+			local loser = winner.Opponent :: Contestant
+			if not self:DoHit(winner, loser) then
+				return nil
+			end
+			winner.Hits += 1
+			self:UpdateScoreBoard()
+			for _, c in contestants do
+				self:Send(c, "Score", { me = c.Hits, them = (c.Opponent :: Contestant).Hits })
+			end
+			if winner.Hits >= Config.HitsToWin then
+				return winner
+			end
+		end
+	end
+end
+
+function Station:RunMatch()
+	local a, b = makeContestant(self.Seats[1]), makeContestant(self.Seats[2])
+	if not a or not b then
+		return
+	end
+	self.Running = true
+	self.Aborted = false
+	a.Opponent = b
+	b.Opponent = a
+	self.Contestants = { a, b }
+
+	for _, c in self.Contestants do
+		self:Send(c, "Start", {
+			opponent = (c.Opponent :: Contestant).Name,
+			opponentUserId = if (c.Opponent :: Contestant).Player then ((c.Opponent :: Contestant).Player :: Player).UserId else nil,
+			hitsToWin = Config.HitsToWin,
+		})
+	end
+	self:UpdateScoreBoard()
+
+	local ok, winner = pcall(self.PlayRounds, self)
+	if not ok then
+		warn("[RockPaperScissors] match error:", winner)
+		winner = nil
+	end
+
+	self.ChoosingOpen = false
+	FxRemote:FireAllClients("Rest", self:Characters())
+	self:ResetTurns()
+
+	if winner then
+		for _, c in self.Contestants do
+			self:Send(c, "End", { won = c == winner, winner = winner.Name })
+		end
+		self:SetBoard(`{winner.Name} WINS!`, "GG! Rematch soon...")
+		task.wait(Config.MatchEndSeconds)
+	else
+		for _, c in self.Contestants do
+			self:Send(c, "Abort", {})
+		end
+	end
+
+	self:ReturnPan()
+	self.Contestants = nil
+	self:RemoveNpc()
+	self.Running = false
+	self:OnSeatsChanged()
+end
+
+return Station

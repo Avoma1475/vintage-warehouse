@@ -1,0 +1,75 @@
+{
+  "name": "RockPaperScissors",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "$ignoreUnknownInstances": true,
+      "Shared": { "$path": "src/shared" },
+      "Remotes": {
+        "$className": "Folder",
+        "Choose": { "$className": "RemoteEvent" },
+        "Match": { "$className": "RemoteEvent" },
+        "Fx": { "$className": "RemoteEvent" }
+      }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "$ignoreUnknownInstances": true,
+      "Server": { "$path": "src/server" }
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "$ignoreUnknownInstances": true,
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "$ignoreUnknownInstances": true,
+        "Client": { "$path": "src/client" }
+      }
+    },
+    "Workspace": {
+      "$className": "Workspace",
+      "$ignoreUnknownInstances": true,
+      "Map": { "$path": "map" }
+    },
+    "Lighting": {
+      "$className": "Lighting",
+      "$ignoreUnknownInstances": true,
+      "$properties": {
+        "Technology": "Future",
+        "ClockTime": 16.2,
+        "GeographicLatitude": 35,
+        "Brightness": 3,
+        "Ambient": [0.275, 0.275, 0.314],
+        "OutdoorAmbient": [0.549, 0.549, 0.588],
+        "EnvironmentDiffuseScale": 1,
+        "EnvironmentSpecularScale": 1,
+        "GlobalShadows": true
+      },
+      "Atmosphere": {
+        "$className": "Atmosphere",
+        "$properties": {
+          "Density": 0.28,
+          "Offset": 0.25,
+          "Color": [0.78, 0.843, 0.902],
+          "Decay": [0.47, 0.549, 0.627],
+          "Glare": 0.3,
+          "Haze": 1
+        }
+      },
+      "Sky": { "$className": "Sky" },
+      "ColorCorrection": {
+        "$className": "ColorCorrectionEffect",
+        "$properties": { "Saturation": 0.12, "Contrast": 0.05, "TintColor": [1, 0.973, 0.922] }
+      },
+      "Bloom": {
+        "$className": "BloomEffect",
+        "$properties": { "Intensity": 0.4, "Size": 24, "Threshold": 1.6 }
+      },
+      "SunRays": {
+        "$className": "SunRaysEffect",
+        "$properties": { "Intensity": 0.06 }
+      }
+    }
+  }
+}

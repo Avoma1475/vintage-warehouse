@@ -1,0 +1,11 @@
+{
+  "name": "RockPaperScissorsMap",
+  "tree": {
+    "$className": "DataModel",
+    "Workspace": {
+      "$className": "Workspace",
+      "$ignoreUnknownInstances": true,
+      "Map": { "$path": "map" }
+    }
+  }
+}
