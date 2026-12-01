@@ -1,10 +1,11 @@
--- One chair pair: seating, bot fallback and the match state machine.
+-- One table with a chair pair: seating, bot fallback and the match state machine.
+-- Each round: the trend roulette spins, both players play the trend it lands on, the winner pans the loser.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
-local RPS = require(Shared.RPS)
+local Trends = require(Shared.Trends)
 local Npc = require(script.Parent.Npc)
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
@@ -93,8 +94,12 @@ function Station.new(model: Model)
 	self.NpcToken = 0
 	self.Npc = nil :: Model?
 	self.Contestants = nil :: { Contestant }?
-	self.Choices = {} :: { [Contestant]: string }
+	self.Choices = {} :: { [Contestant]: any }
 	self.ChoosingOpen = false
+	self.TrendId = nil :: string?
+	self.TrendData = {} :: { [string]: any }
+	self.LastTrend = nil :: string?
+	self.PlayStarted = 0
 
 	self:BuildBoard()
 	for _, seat in self.Seats do
@@ -172,18 +177,26 @@ function Station:SetBoard(title: string, status: string)
 	self.BoardStatus.Text = status
 end
 
+function Station:ScoreLine(): string
+	local c = self.Contestants
+	if not c then
+		return ""
+	end
+	return `{pips(c[1].Hits)}   {c[1].Hits} - {c[2].Hits}   {pips(c[2].Hits)}`
+end
+
 function Station:UpdateScoreBoard()
 	local c = self.Contestants
 	if not c then
 		return
 	end
-	self:SetBoard(`{c[1].Name}  VS  {c[2].Name}`, `{pips(c[1].Hits)}   {c[1].Hits} - {c[2].Hits}   {pips(c[2].Hits)}`)
+	self:SetBoard(`{c[1].Name}  VS  {c[2].Name}`, self:ScoreLine())
 end
 
 function Station:AddSitPrompt(seat: Seat)
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = "Sit"
-	prompt.ObjectText = "Rock Paper Scissors"
+	prompt.ObjectText = "Trend Roulette"
 	prompt.HoldDuration = 0
 	prompt.MaxActivationDistance = 8
 	prompt.RequiresLineOfSight = false
@@ -228,7 +241,7 @@ function Station:OnSeatsChanged()
 	else
 		self.NpcToken += 1
 		self:RemoveNpc()
-		self:SetBoard("ROCK PAPER SCISSORS", "Sit down to play!")
+		self:SetBoard("TREND ROULETTE", "Sit down to play!")
 	end
 end
 
@@ -310,14 +323,19 @@ function Station:Wait(seconds: number): boolean
 	return true
 end
 
-function Station:SetChoice(player: Player, choice: string): boolean
+-- A player's submission for the current trend. RPS throws can change until time's up; every other
+-- trend takes the first valid score. Returns true if the player belongs to this station.
+function Station:SetChoice(player: Player, value: any): boolean
 	if not self.Running or not self.Contestants then
 		return false
 	end
 	for _, c in self.Contestants do
 		if c.Player == player then
-			if self.ChoosingOpen then
-				self.Choices[c] = choice
+			if self.ChoosingOpen and self.TrendId then
+				local clean = Trends.sanitize(self.TrendId, value, self.TrendData, os.clock() - self.PlayStarted)
+				if clean ~= nil and (self.TrendId == "RPS" or self.Choices[c] == nil) then
+					self.Choices[c] = clean
+				end
 			end
 			return true
 		end
@@ -424,30 +442,76 @@ function Station:PlayRounds(): Contestant?
 			return nil
 		end
 
+		-- Spin the roulette.
+		local trend = Trends.pick(self.LastTrend)
+		self.LastTrend = trend.Id
+		self.TrendId = trend.Id
+		self.TrendData = Trends.setup(trend.Id)
 		table.clear(self.Choices)
-		self.ChoosingOpen = true
-		FxRemote:FireAllClients("Pump", self:Characters(), Config.BeatSeconds)
+		self:SetBoard("🎰 TREND ROULETTE", "Spinning...")
+		FxRemote:FireAllClients("Think", self:Characters(), "🎰", Color3.fromRGB(150, 96, 255))
 		for _, c in contestants do
-			self:Send(c, "Choose", { beat = Config.BeatSeconds })
+			self:Send(c, "Spin", { trend = trend.Id, seconds = Config.SpinSeconds })
 		end
-		if not self:Wait(Config.BeatSeconds * 4) then
+		if not self:Wait(Config.SpinSeconds) then
 			return nil
+		end
+		self:SetBoard(`{trend.Emoji} {string.upper(trend.Name)}`, self:ScoreLine())
+
+		-- Play it.
+		local seconds = Trends.seconds(trend.Id, self.TrendData)
+		self.PlayStarted = os.clock()
+		self.ChoosingOpen = true
+		if trend.Id == "RPS" then
+			FxRemote:FireAllClients("Pump", self:Characters(), Config.BeatSeconds)
+			for _, c in contestants do
+				self:Send(c, "Choose", { beat = Config.BeatSeconds })
+			end
+			if not self:Wait(seconds) then
+				return nil
+			end
+		else
+			FxRemote:FireAllClients("Think", self:Characters(), trend.Emoji, trend.Color)
+			for _, c in contestants do
+				self:Send(c, "Play", { trend = trend.Id, data = self.TrendData, seconds = seconds })
+			end
+			-- Done as soon as every real player has submitted, or when time (plus grace) runs out.
+			local deadline = os.clock() + seconds + Config.SubmitGraceSeconds
+			while os.clock() < deadline do
+				local waiting = false
+				for _, c in contestants do
+					if c.Player and self.Choices[c] == nil then
+						waiting = true
+					end
+				end
+				if not waiting then
+					break
+				end
+				if not self:Wait(0.05) then
+					return nil
+				end
+			end
 		end
 		self.ChoosingOpen = false
 
 		for _, c in contestants do
-			self.Choices[c] = self.Choices[c] or RPS.random()
+			if self.Choices[c] == nil then
+				self.Choices[c] = if c.Player then Trends.worst(trend.Id) else Trends.bot(trend.Id, self.TrendData)
+			end
 		end
-		local result = RPS.compare(self.Choices[contestants[1]], self.Choices[contestants[2]])
-		FxRemote:FireAllClients("Reveal", self:Characters(), {
-			self.Choices[contestants[1]],
-			self.Choices[contestants[2]],
-		})
+		local result = Trends.resolve(trend.Id, self.Choices[contestants[1]], self.Choices[contestants[2]])
+		local shown = {}
+		for i, c in contestants do
+			local outcome = if result == 0 then "Tie" elseif result == i then "Win" else "Lose"
+			shown[i] = Trends.display(trend.Id, self.Choices[c], outcome)
+		end
+		FxRemote:FireAllClients("Reveal", self:Characters(), shown)
 		for i, c in contestants do
 			local outcome = if result == 0 then "tie" elseif result == i then "win" else "lose"
 			self:Send(c, "Reveal", {
-				mine = self.Choices[c],
-				theirs = self.Choices[c.Opponent :: Contestant],
+				trend = trend.Id,
+				mine = shown[i],
+				theirs = shown[3 - i],
 				outcome = outcome,
 			})
 		end
@@ -501,6 +565,7 @@ function Station:RunMatch()
 	end
 
 	self.ChoosingOpen = false
+	self.TrendId = nil
 	FxRemote:FireAllClients("Rest", self:Characters())
 	self:ResetTurns()
 

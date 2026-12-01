@@ -1,7 +1,6 @@
--- Server entry point: one Station per chair pair in Workspace.Map.Stations.
+-- Server entry point: one Station per table in Workspace.Map.Stations.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local RPS = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("RPS"))
 local Station = require(script.Station)
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
@@ -18,15 +17,16 @@ for _, model in workspace:WaitForChild("Map"):WaitForChild("Stations"):GetChildr
 	end
 end
 
-Remotes.Choose.OnServerEvent:Connect(function(player, choice)
-	if not RPS.isChoice(choice) then
+-- Every trend submission (RPS throw or minigame score) comes through Choose; the station validates it.
+Remotes.Choose.OnServerEvent:Connect(function(player, value)
+	if type(value) ~= "string" and type(value) ~= "number" then
 		return
 	end
 	for _, station in stations do
-		if station:SetChoice(player, choice) then
+		if station:SetChoice(player, value) then
 			return
 		end
 	end
 end)
 
-print(`[RockPaperScissors] server started with {#stations} stations`)
+print(`[TrendRoulette] server started with {#stations} tables`)

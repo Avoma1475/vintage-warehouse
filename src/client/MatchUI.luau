@@ -1,9 +1,9 @@
 -- Match HUD in the bright, playful style. Everything moves on springs (Motion):
 --   * waiting pill while you sit alone
 --   * versus bar with avatar headshots and 3 hit pips per player
---   * bouncy countdown words + a draining timer bar
---   * three chunky Rock/Paper/Scissors cards (hover, press, pick)
---   * a reveal where both throws fly in and a result ribbon drops
+--   * the trend roulette and trend minigames (TrendUI)
+--   * for the RPS trend: bouncy countdown words, a draining timer bar and three chunky cards
+--   * a reveal where both results fly in and a result ribbon drops
 --   * victim vignette, victory/defeat screen with confetti, toasts
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -15,6 +15,7 @@ local Oklab = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Okl
 local Motion = require(script.Parent.Motion)
 local Style = require(script.Parent.Style)
 local MatchFx = require(script.Parent.MatchFx)
+local TrendUI = require(script.Parent.TrendUI)
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local MatchRemote: RemoteEvent = Remotes:WaitForChild("Match")
@@ -309,6 +310,7 @@ local function build()
 	end
 	ui.Scale:GetPropertyChangedSignal("Scale"):Connect(recentre)
 	recentre()
+	TrendUI.mount(inner)
 
 	-- Waiting pill
 	ui.Waiting = Style.chunky({
@@ -567,6 +569,7 @@ function MatchUI.choose(choice: string)
 end
 
 local function onChoose(beat: number)
+	TrendUI.stop()
 	roundToken += 1
 	local token = roundToken
 	selected = nil
@@ -605,14 +608,16 @@ local function onChoose(beat: number)
 end
 
 local function onReveal(data)
+	TrendUI.stop()
 	choosing = false
 	showCards(false)
 	hideWord()
 
 	local outcome = data.outcome
-	local function fill(card, choice: string, who: string, fromX: number, toX: number)
-		card.Chunky.SetColor(Style.Colors[choice])
-		card.Icon.Text = Config.Icons[choice]
+	-- shown = { Text, Color } from Trends.display; Color names a Style.Colors entry.
+	local function fill(card, shown, who: string, fromX: number, toX: number)
+		card.Chunky.SetColor(Style.Colors[shown.Color] or Style.Colors.Card)
+		card.Icon.Text = shown.Text
 		card.Who.Text = who
 		card.Chunky.Holder.Position = UDim2.new(0.5, fromX, 0, 10)
 		card.Chunky.Holder.Rotation = fromX / 20
@@ -628,7 +633,7 @@ local function onReveal(data)
 	elseif outcome == "lose" then
 		color, title, sub = Style.Colors.Lose, "OUCH...", "Turn around!"
 	else
-		color, title, sub = Style.Colors.Tie, "TIE!", "Go again!"
+		color, title, sub = Style.Colors.Tie, "TIE!", "Spin again!"
 	end
 	ui.Ribbon.SetColor(color)
 	ui.RibbonTitle.Text = title
@@ -766,6 +771,7 @@ local function hideOwnBoard(hide: boolean)
 end
 
 local function leaveMatch()
+	TrendUI.stop()
 	hideOwnBoard(false)
 	inMatch = false
 	roundToken += 1
@@ -806,6 +812,13 @@ function MatchUI.start()
 				if roundToken == token then
 					hideWord()
 				end
+			end)
+		elseif kind == "Spin" then
+			hideWord()
+			TrendUI.spin(data.trend, data.seconds)
+		elseif kind == "Play" then
+			TrendUI.play(data.trend, data.data, data.seconds, function(score)
+				ChooseRemote:FireServer(score)
 			end)
 		elseif kind == "Choose" then
 			task.spawn(onChoose, data.beat)

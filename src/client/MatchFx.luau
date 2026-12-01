@@ -365,10 +365,11 @@ local function pump(character: Model, beat: number)
 	pose(character, "Neck", Vector3.zero, 0.8, 4)
 end
 
-local function reveal(character: Model, choice: string?)
+-- shown = { Text, Color } from Trends.display; Color names a Style.Colors entry.
+local function reveal(character: Model, shown: { Text: string, Color: string }?)
 	pose(character, "RightArm", Vector3.new(88, 0, 0), 0.55, 8)
-	if choice then
-		bubble(character, Style.Colors[choice] or Style.Colors.Card, Config.Icons[choice] or "?", false)
+	if shown then
+		bubble(character, Style.Colors[shown.Color] or Style.Colors.Card, shown.Text, false)
 	end
 end
 
@@ -440,6 +441,11 @@ function MatchFx.start()
 		if kind == "Pump" then
 			for _, character in a do
 				task.spawn(pump, character, b)
+			end
+		elseif kind == "Think" then
+			-- Bobbing bubble over each player: the roulette while it spins, then the trend being played.
+			for _, character in a do
+				bubble(character, c, b, true)
 			end
 		elseif kind == "Reveal" then
 			for i, character in a do

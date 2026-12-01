@@ -1,5 +1,10 @@
--- Shared tuning values for RockPaperScissors.
+-- Shared tuning values for Trend Roulette.
 local Config = {}
+
+-- Roulette: how long the reel spins and holds on the picked trend before play starts.
+Config.SpinSeconds = 3.6
+-- Extra time the server waits for late submissions after a trend's timer runs out.
+Config.SubmitGraceSeconds = 1.5
 
 Config.HitsToWin = 3
 

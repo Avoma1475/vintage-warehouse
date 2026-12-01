@@ -1,0 +1,224 @@
+-- The trends on the roulette and the rules for each one. Every trend is a short 1v1 minigame whose
+-- result is a single score per player; the server compares scores, the winner swings the pan.
+--   RPS        choice string        (classic rules)
+--   BottleFlip miss distance 0..1   lower wins  (0 = dead centre of the meter)
+--   Dance      seconds to finish    lower wins  (timeout = Seconds + arrows left)
+--   BeatDrop   reaction seconds     lower wins  (FALSE_START / NO_TAP are sentinels)
+--   Clap       clap count           higher wins
+local Config = require(script.Parent.Config)
+local RPS = require(script.Parent.RPS)
+
+local Trends = {}
+
+export type Trend = {
+	Id: string,
+	Name: string,
+	Emoji: string,
+	Hint: string,
+	Color: Color3,
+}
+
+Trends.List = {
+	{
+		Id = "RPS",
+		Name = "Rock Paper Scissors",
+		Emoji = "✊",
+		Hint = "Pick your throw!",
+		Color = Color3.fromRGB(64, 156, 255),
+	},
+	{
+		Id = "BottleFlip",
+		Name = "Bottle Flip",
+		Emoji = "🍾",
+		Hint = "Stop the bottle in the green!",
+		Color = Color3.fromRGB(88, 214, 100),
+	},
+	{
+		Id = "Dance",
+		Name = "Dance Challenge",
+		Emoji = "💃",
+		Hint = "Hit the arrows in order!",
+		Color = Color3.fromRGB(254, 44, 85),
+	},
+	{
+		Id = "BeatDrop",
+		Name = "Beat Drop",
+		Emoji = "🎧",
+		Hint = "Tap the moment the beat drops!",
+		Color = Color3.fromRGB(150, 96, 255),
+	},
+	{
+		Id = "Clap",
+		Name = "Speed Clap",
+		Emoji = "👏",
+		Hint = "Mash to clap as fast as you can!",
+		Color = Color3.fromRGB(255, 196, 54),
+	},
+} :: { Trend }
+
+local byId: { [string]: Trend } = {}
+for _, trend in Trends.List do
+	byId[trend.Id] = trend
+end
+
+-- Tuning
+Trends.LAND = 0.12 -- BottleFlip: miss distance that still lands the bottle (the green zone)
+Trends.GOOD = 0.4 -- BottleFlip: yellow zone
+Trends.FLIP_SECONDS = 5
+Trends.DANCE_SECONDS = 7
+Trends.DANCE_LENGTH = 6
+Trends.DANCE_PENALTY = 0.4 -- seconds added per wrong arrow
+Trends.DROP_WINDOW = 2 -- seconds after the drop you still have to tap
+Trends.FALSE_START = 9
+Trends.NO_TAP = 5
+Trends.CLAP_SECONDS = 5
+Trends.CLAP_MAX_RATE = 16 -- claps per second a human can't beat; anything above is clamped
+Trends.ARROWS = { "Left", "Up", "Right", "Down" }
+
+function Trends.get(id: string): Trend
+	return byId[id]
+end
+
+-- Random trend, never the same one twice in a row.
+function Trends.pick(lastId: string?): Trend
+	local pool = {}
+	for _, trend in Trends.List do
+		if trend.Id ~= lastId then
+			table.insert(pool, trend)
+		end
+	end
+	return pool[math.random(1, #pool)]
+end
+
+-- Per-round data the server generates and sends to both players so they play the same round.
+function Trends.setup(id: string): { [string]: any }
+	if id == "BottleFlip" then
+		return { speed = 0.9 + math.random() * 0.5 } -- meter sweeps per second
+	elseif id == "Dance" then
+		local sequence = {}
+		for i = 1, Trends.DANCE_LENGTH do
+			sequence[i] = Trends.ARROWS[math.random(1, #Trends.ARROWS)]
+		end
+		return { sequence = sequence }
+	elseif id == "BeatDrop" then
+		return { drop = 1.6 + math.random() * 2.4 }
+	end
+	return {}
+end
+
+-- How long players get (seconds) before the round is scored.
+function Trends.seconds(id: string, data: { [string]: any }): number
+	if id == "RPS" then
+		return Config.BeatSeconds * 4
+	elseif id == "BottleFlip" then
+		return Trends.FLIP_SECONDS
+	elseif id == "Dance" then
+		return Trends.DANCE_SECONDS
+	elseif id == "BeatDrop" then
+		return data.drop + Trends.DROP_WINDOW
+	end
+	return Trends.CLAP_SECONDS
+end
+
+-- Score for a player who never submitted.
+function Trends.worst(id: string): any
+	if id == "RPS" then
+		return RPS.random()
+	elseif id == "BottleFlip" then
+		return 1
+	elseif id == "Dance" then
+		return Trends.DANCE_SECONDS + Trends.DANCE_LENGTH
+	elseif id == "BeatDrop" then
+		return Trends.NO_TAP
+	end
+	return 0
+end
+
+-- Bots are decent but beatable.
+function Trends.bot(id: string, _data: { [string]: any }): any
+	if id == "RPS" then
+		return RPS.random()
+	elseif id == "BottleFlip" then
+		return 0.04 + math.random() ^ 0.8 * 0.5
+	elseif id == "Dance" then
+		return 2.6 + math.random() * 2.4
+	elseif id == "BeatDrop" then
+		if math.random() < 0.1 then
+			return Trends.FALSE_START
+		end
+		return 0.24 + math.random() * 0.3
+	end
+	return math.random(30, 60)
+end
+
+-- Validates a client submission. `elapsed` is server time since the round started.
+function Trends.sanitize(id: string, value: any, data: { [string]: any }, elapsed: number): any
+	if id == "RPS" then
+		return if RPS.isChoice(value) then value else nil
+	end
+	if type(value) ~= "number" or value ~= value then
+		return nil
+	end
+	if id == "BottleFlip" then
+		return math.clamp(value, 0, 1)
+	elseif id == "Dance" then
+		return math.clamp(value, 0.6, Trends.DANCE_SECONDS + Trends.DANCE_LENGTH)
+	elseif id == "BeatDrop" then
+		-- A real tap after the drop can't reach the server before the drop time has passed.
+		if value >= Trends.FALSE_START or elapsed < data.drop - 0.25 then
+			return Trends.FALSE_START
+		end
+		return math.clamp(value, 0.12, Trends.NO_TAP)
+	elseif id == "Clap" then
+		return math.clamp(math.floor(value), 0, Trends.CLAP_SECONDS * Trends.CLAP_MAX_RATE)
+	end
+	return nil
+end
+
+-- 0 = tie, 1 = a wins, 2 = b wins.
+function Trends.resolve(id: string, a: any, b: any): number
+	if id == "RPS" then
+		return RPS.compare(a, b)
+	end
+	if a == b then
+		return 0
+	end
+	local higherWins = id == "Clap"
+	if (a > b) == higherWins then
+		return 1
+	end
+	return 2
+end
+
+-- Short label for a score ("0.31s", "42👏", "EARLY!").
+function Trends.format(id: string, score: any): string
+	if id == "RPS" then
+		return Config.Icons[score] or "?"
+	elseif id == "BottleFlip" then
+		return `{100 - math.floor(score * 100 + 0.5)}%`
+	elseif id == "Dance" then
+		if score > Trends.DANCE_SECONDS then
+			local left = math.floor(score - Trends.DANCE_SECONDS + 0.5)
+			return `{Trends.DANCE_LENGTH - left}/{Trends.DANCE_LENGTH}`
+		end
+		return string.format("%.2fs", score)
+	elseif id == "BeatDrop" then
+		if score >= Trends.FALSE_START then
+			return "EARLY!"
+		elseif score >= Trends.NO_TAP then
+			return "MISS"
+		end
+		return `{math.floor(score * 1000 + 0.5)}ms`
+	end
+	return `{score}👏`
+end
+
+-- What a player's reveal card / head bubble shows. Color is a key into the client Style.Colors.
+function Trends.display(id: string, score: any, outcome: string): { Text: string, Color: string }
+	if id == "RPS" then
+		return { Text = Trends.format(id, score), Color = score }
+	end
+	return { Text = Trends.format(id, score), Color = outcome }
+end
+
+return Trends
