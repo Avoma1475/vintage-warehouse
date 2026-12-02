@@ -32,6 +32,27 @@ folder.Parent = workspace
 ------------------------------------------------------------------------------------------------
 local budget: { BasePart } = {}
 
+-- Tables, chairs, pans and signs: no blood, craters or trenches on or around them. They move (a
+-- chair smashes and rebuilds), so a mark left there would float in mid-air or poke through them.
+local furnitureParams = OverlapParams.new()
+furnitureParams.FilterType = Enum.RaycastFilterType.Include
+local function stations(): Instance?
+	local map = workspace:FindFirstChild("Map")
+	return map and map:FindFirstChild("Stations")
+end
+local function nearFurniture(at: Vector3, radius: number): boolean
+	local found = stations()
+	if not found then
+		return false
+	end
+	furnitureParams.FilterDescendantsInstances = { found }
+	return #workspace:GetPartBoundsInRadius(at, radius, furnitureParams) > 0
+end
+local function isFurniture(part: Instance): boolean
+	local found = stations()
+	return found ~= nil and part:IsDescendantOf(found)
+end
+
 local function fadeAway(part: BasePart, after: number)
 	task.delay(after, function()
 		if not part.Parent then
@@ -155,6 +176,9 @@ local function drip(at: Vector3, normal: Vector3, width: number)
 end
 
 local function splat(at: Vector3, normal: Vector3, size: number)
+	if nearFurniture(at, size * 0.7) then
+		return
+	end
 	local plane1 = tangent(normal)
 	local plane2 = normal:Cross(plane1)
 	disc(at, normal, size, BLOOD[1], 0.02)
@@ -173,6 +197,9 @@ end
 
 -- Spatter streaks radiating out from an impact on a wall: thin, tapering lines with a drop at the tip.
 local function spatter(at: Vector3, normal: Vector3, k: number)
+	if nearFurniture(at, 1.5 + 2 * k) then
+		return
+	end
 	local plane1 = tangent(normal)
 	local plane2 = normal:Cross(plane1)
 	local count = math.floor(7 + 7 * k)
@@ -271,7 +298,7 @@ RunService.Heartbeat:Connect(function(dt)
 		local step = (d.Vel + vel) * 0.5 * dt
 		local hit = workspace:Raycast(d.Pos, step, dropParams)
 		if hit or d.Life <= 0 or not d.Part.Parent then
-			if hit then
+			if hit and not isFurniture(hit.Instance) then
 				local scale = if isWall(hit.Normal) then 1.3 + math.random() * 1.4 else 2.5 + math.random() * 3
 				splat(hit.Position, hit.Normal, d.Size * scale)
 			end
@@ -382,7 +409,13 @@ end
 local function crater(at: Vector3, normal: Vector3, along: Vector3, k: number)
 	prune()
 	local radius = 1.4 + 2.6 * k
-	local life = GORE.GougeSeconds + math.random() * 5
+	if nearFurniture(at, radius * 1.4) then
+		-- Landed by a table or chair: the dirt still flies, but no hole is dug under the furniture.
+		chunks(at, normal, along, math.floor(6 + 10 * k), k)
+		burst(at + normal * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
+		return
+	end
+	local life = GORE.GougeSeconds + math.random() * 3
 	-- The blast clears any trench edges and older rim flaps inside it.
 	plough(edgeParts, at, radius * 1.3)
 	plough(flapParts, at, radius * 1.2)
@@ -437,11 +470,14 @@ local function trenchSegment(a: Vector3, b: Vector3, normal: Vector3, width: num
 	local dir = along.Unit
 	local frame0 = onSurface(a, normal, along)
 	local right = frame0.RightVector
-	local life = GORE.GougeSeconds + math.random() * 5
+	local life = GORE.GougeSeconds + math.random() * 3
 	local pieces = math.max(1, math.ceil(length / 0.9))
 	local step = length / pieces
 	for i = 1, pieces do
 		local center = a + dir * (step * (i - 0.5))
+		if nearFurniture(center, width / 2 + 0.5) then
+			continue -- the trench stops short of tables and chairs
+		end
 		plough(flapParts, center, width / 2 + 0.4)
 		plough(edgeParts, center, width / 2 - 0.1)
 		local frame = onSurface(center + normal * 0.04, normal, along)

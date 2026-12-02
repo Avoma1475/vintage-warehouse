@@ -102,6 +102,15 @@ function Ragdoll.isRagdolled(character: Model): boolean
 	return saved[character] ~= nil
 end
 
+-- Every body that's limp right now.
+function Ragdoll.active(): { Model }
+	local list = {}
+	for character in saved do
+		table.insert(list, character)
+	end
+	return list
+end
+
 -- Go limp. `velocity` launches the whole body; `spin` adds tumble (rad/s).
 function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 	if saved[character] then

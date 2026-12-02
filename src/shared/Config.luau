@@ -77,8 +77,9 @@ Config.Gore = {
 	SkidMinSpeed = 30, -- horizontal speed a sliding body needs to keep carving the trench
 	SkidMaxSeconds = 0.9, -- the trench stops carving after this long
 	Droplets = { Min = 12, Max = 46 }, -- blood droplets per slam (light -> hardest)
-	SplatSeconds = 30,
-	GougeSeconds = 45,
+	SplatSeconds = 12, -- blood fades after this long
+	GougeSeconds = 10, -- craters and trenches fade after this long
+
 	MaxParts = 900,
 }
 -- Voxel destruction where a body slams into a wall (house, hedges, any plain block in the map).
@@ -98,6 +99,17 @@ Config.KnockSpeed = { Out = 26, Up = 20 }
 -- Ragdolling hits smash the loser's chair; pieces fly back at about this speed (studs/s).
 -- The chair rebuilds itself before the loser is put back in it.
 Config.ChairBreak = { Hard = 22, Launch = 38 }
+-- A flying ragdoll that crashes into someone else (or their chair) knocks them down too: they go
+-- limp, their chair breaks, and after Seconds they're put back where they were (in the chair, or on
+-- the spot they were standing). Push = share of the flyer's speed passed on, plus a little lift.
+Config.Collateral = {
+	MinSpeed = 22, -- studs/s the flying body needs to knock someone over
+	Reach = 2.2, -- studs around the flyer's torso and head that count as contact
+	Push = 0.55,
+	Lift = 14,
+	ChairBreak = 20,
+	Seconds = 3,
+}
 
 Config.Choices = { "Rock", "Paper", "Scissors" }
 Config.Icons = {

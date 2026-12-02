@@ -129,6 +129,10 @@ function Station.new(model: Model)
 	-- Contestants allowed out of their chair mid-match (ragdolled), so it doesn't count as leaving.
 	self.Unseated = {} :: { [Contestant]: boolean }
 	self.BrokenChairs = {} :: { [Instance]: { [BasePart]: ChairPartState } }
+	-- True from the start of this table's pan hit to its end (outside crashes leave it alone then).
+	self.Hitting = false
+	-- Outside crashes (KnockSeat) still waiting to put a chair and its sitter back.
+	self.Knocked = 0
 
 	self:BuildBoard()
 	for _, seat in self.Seats do
@@ -255,6 +259,9 @@ function Station:OnSeatsChanged()
 			end
 		end
 		return
+	end
+	if self.Knocked > 0 then
+		return -- someone was knocked out of a chair here; KnockSeat checks again once they're back
 	end
 
 	local a, b = self.Seats[1].Occupant, self.Seats[2].Occupant
@@ -473,7 +480,11 @@ end
 -- Knocks the loser's chair back and breaks it into its separate pieces (the chair parts are
 -- individually anchored, so unanchoring them is the break). Remembers where everything was.
 function Station:BreakChair(c: Contestant, away: Vector3, force: number)
-	local chair = c.Seat.Parent :: Instance
+	self:BreakSeat(c.Seat, away, force)
+end
+
+function Station:BreakSeat(seat: Seat, away: Vector3, force: number)
+	local chair = seat.Parent :: Instance
 	if self.BrokenChairs[chair] then
 		return
 	end
@@ -484,8 +495,8 @@ function Station:BreakChair(c: Contestant, away: Vector3, force: number)
 		end
 	end
 	self.BrokenChairs[chair] = state
-	c.Seat.Disabled = true -- nobody can sit in the wreck
-	puff(c.Seat.Position, Color3.fromRGB(196, 150, 104), 22)
+	seat.Disabled = true -- nobody can sit in the wreck
+	puff(seat.Position, Color3.fromRGB(196, 150, 104), 22)
 
 	local side = away:Cross(Vector3.yAxis)
 	for part in state do
@@ -502,42 +513,148 @@ function Station:BreakChair(c: Contestant, away: Vector3, force: number)
 	end
 end
 
--- Snaps every broken chair at this station back together.
-function Station:RestoreChairs()
-	for chair, state in self.BrokenChairs do
-		-- Nothing may still be attached to a piece (a stray seat weld would drag a body along).
-		for _, inst in chair:GetDescendants() do
-			if inst:IsA("JointInstance") and inst.Name == "SeatWeld" then
-				inst:Destroy()
-			end
-		end
-		for part, saved in state do
-			if part.Parent then
-				part.Anchored = true
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-				part.CFrame = saved.CFrame
-				part.CanCollide = saved.CanCollide
-				part.CollisionGroup = saved.Group
-			end
-		end
-		local seat = chair:FindFirstChildWhichIsA("Seat")
-		if seat then
-			seat.Disabled = false
-			puff(seat.Position + Vector3.new(0, 0.5, 0), Color3.new(1, 1, 1), 14)
+-- Snaps one broken chair back together (no-op if it isn't broken).
+function Station:RestoreChair(chair: Instance)
+	local state = self.BrokenChairs[chair]
+	if not state then
+		return
+	end
+	self.BrokenChairs[chair] = nil
+	-- Nothing may still be attached to a piece (a stray seat weld would drag a body along).
+	for _, inst in chair:GetDescendants() do
+		if inst:IsA("JointInstance") and inst.Name == "SeatWeld" then
+			inst:Destroy()
 		end
 	end
-	table.clear(self.BrokenChairs)
+	for part, saved in state do
+		if part.Parent then
+			part.Anchored = true
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+			part.CFrame = saved.CFrame
+			part.CanCollide = saved.CanCollide
+			part.CollisionGroup = saved.Group
+		end
+	end
+	local seat = chair:FindFirstChildWhichIsA("Seat")
+	if seat then
+		seat.Disabled = false
+		puff(seat.Position + Vector3.new(0, 0.5, 0), Color3.new(1, 1, 1), 14)
+	end
+end
+
+-- Snaps every broken chair at this station back together.
+function Station:RestoreChairs()
+	local chairs = {}
+	for chair in self.BrokenChairs do
+		table.insert(chairs, chair)
+	end
+	for _, chair in chairs do
+		self:RestoreChair(chair)
+	end
+end
+
+-- True if this part belongs to one of this station's two chairs.
+function Station:SeatForPart(part: Instance): Seat?
+	for _, seat in self.Seats do
+		if seat.Parent and part:IsDescendantOf(seat.Parent) then
+			return seat
+		end
+	end
+	return nil
+end
+
+function Station:IsContestant(character: Model): boolean
+	for _, c in self.Contestants or {} do
+		if c.Character == character then
+			return true
+		end
+	end
+	return false
+end
+
+-- A flying ragdoll crashed into one of this station's chairs (or whoever sits in it): break the
+-- chair, knock the sitter down, then put the chair and the sitter back. Mid-match this doesn't
+-- count as leaving. Skipped while this table is in the middle of its own pan hit.
+function Station:KnockSeat(seat: Seat, push: Vector3)
+	local chair = seat.Parent :: Instance
+	if self.BrokenChairs[chair] or self.Hitting then
+		return
+	end
+	local humanoid = seat.Occupant
+	local character = humanoid and humanoid.Parent :: Model?
+	local player = character and Players:GetPlayerFromCharacter(character)
+	local contestant: Contestant? = nil
+	for _, c in self.Contestants or {} do
+		if c.Seat == seat then
+			contestant = c
+		end
+	end
+	self.Knocked += 1
+	if contestant then
+		self.Unseated[contestant] = true
+	end
+	seat.Disabled = true -- so it can't grab the body straight back
+	local flat = Vector3.new(push.X, 0, push.Z)
+	local away = if flat.Magnitude > 0.01 then flat.Unit else Vector3.xAxis
+	local limp = humanoid ~= nil and character ~= nil and humanoid.Health > 0 and not Ragdoll.isRagdolled(character)
+	if limp then
+		Ragdoll.start(character :: Model, push, away:Cross(Vector3.yAxis) * -3)
+		if player then
+			MatchRemote:FireClient(player, "Ragdoll", { active = true })
+		end
+	end
+	self:BreakSeat(seat, away, Config.Collateral.ChairBreak)
+
+	task.delay(Config.Collateral.Seconds, function()
+		if limp then
+			Ragdoll.stop(character :: Model, player)
+			if player then
+				MatchRemote:FireClient(player, "Ragdoll", { active = false })
+			end
+		end
+		self:RestoreChair(chair)
+		local reseated = true
+		if limp then
+			task.wait(0.35) -- let the client stand back up before seating it
+			reseated = self:SeatBack(seat, humanoid :: Humanoid, character :: Model)
+		end
+		if contestant then
+			contestant.BaseC0 = nil
+			contestant.Angle = 0
+			self.Unseated[contestant] = nil
+			if self.Running and not reseated then
+				self.Aborted = true
+			elseif self.Running then
+				FxRemote:FireAllClients("Rest", { contestant.Character })
+			end
+		end
+		self.Knocked -= 1
+		if not self.Running then
+			self:OnSeatsChanged()
+		end
+	end)
 end
 
 -- Puts a contestant back in their chair after a ragdoll. Returns false if they're gone.
 function Station:Reseat(c: Contestant): boolean
-	local humanoid = c.Humanoid
-	if not humanoid.Parent or humanoid.Health <= 0 or not c.Character.Parent then
+	local ok = self:SeatBack(c.Seat, c.Humanoid, c.Character)
+	-- New SeatWeld, so forget the old swivel base.
+	c.BaseC0 = nil
+	c.Angle = 0
+	return ok
+end
+
+function Station:SeatBack(seat: Seat, humanoid: Humanoid, character: Model): boolean
+	if not humanoid.Parent or humanoid.Health <= 0 or not character.Parent then
 		return false
 	end
+	-- Already back (a body that lands beside its chair can sit itself down while getting up).
+	if seat.Occupant == humanoid then
+		return true
+	end
 	-- Clear any leftover weld (from a body the seat grabbed mid-ragdoll) so the seat is free.
-	for _, weld in c.Seat:GetChildren() do
+	for _, weld in seat:GetChildren() do
 		if weld.Name == "SeatWeld" and weld:IsA("JointInstance") then
 			local part1 = weld.Part1
 			local owner = part1 and part1:FindFirstAncestorOfClass("Model")
@@ -547,23 +664,26 @@ function Station:Reseat(c: Contestant): boolean
 			end
 		end
 	end
-	if c.Seat.Occupant and c.Seat.Occupant ~= humanoid then
+	if seat.Occupant and seat.Occupant ~= humanoid then
 		return false
 	end
-	c.Character:PivotTo(c.Seat.CFrame + Vector3.new(0, 3, 0))
+	character:PivotTo(seat.CFrame + Vector3.new(0, 3, 0))
 	local started = os.clock()
-	while c.Seat.Occupant ~= humanoid and os.clock() - started < 2.5 do
-		if c.Seat.Occupant == nil then
+	while seat.Occupant ~= humanoid and os.clock() - started < 2.5 do
+		if seat.Occupant == nil then
+			-- A humanoid that still thinks it's seated (its weld was removed under it) ignores
+			-- Seat:Sit, so stand it up first.
+			if humanoid.SeatPart then
+				humanoid.Sit = false
+				task.wait()
+			end
 			-- Re-place every try: a client that hadn't finished standing up may have drifted.
-			c.Character:PivotTo(c.Seat.CFrame + Vector3.new(0, 3, 0))
-			c.Seat:Sit(humanoid)
+			character:PivotTo(seat.CFrame + Vector3.new(0, 3, 0))
+			seat:Sit(humanoid)
 		end
 		task.wait(0.1)
 	end
-	-- New SeatWeld, so forget the old swivel base.
-	c.BaseC0 = nil
-	c.Angle = 0
-	return c.Seat.Occupant == humanoid
+	return seat.Occupant == humanoid
 end
 
 -- The attacker's aim submission. Returns true if the player is the one aiming at this station.
@@ -638,6 +758,22 @@ end
 
 -- One pan swing. Returns (ok, scored): ok is false if the match aborted; a whiff doesn't score.
 function Station:DoHit(winner: Contestant, loser: Contestant): (boolean, boolean)
+	self.Hitting = true
+	local ok, okHit, scored = pcall(self.Swing, self, winner, loser)
+	self.Hitting = false
+	if not ok then
+		error(okHit, 0)
+	end
+	return okHit, scored
+end
+
+function Station:Swing(winner: Contestant, loser: Contestant): (boolean, boolean)
+	-- Someone here was knocked over by a stray body: wait until they're back in their chair.
+	while self.Knocked > 0 do
+		if not self:Wait(0.1) then
+			return false, false
+		end
+	end
 	self:GivePan(winner)
 	for _, c in { winner, loser } do
 		self:Send(c, "Hit", {

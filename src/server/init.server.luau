@@ -42,6 +42,7 @@ Remotes.Aim.OnServerEvent:Connect(function(player, yaw, pitch)
 end)
 
 require(script.GroundFx).start()
+require(script.Collateral).start(stations)
 require(script.DevTest).start()
 
 print(`[TrendRoulette] server started with {#stations} tables`)
