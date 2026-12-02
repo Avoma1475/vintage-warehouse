@@ -17,6 +17,13 @@ Config.Dev = {
 	NoBotsWithPlayers = true,
 	-- Seat the first two players across from each other at this station when they spawn.
 	AutoSeatStation = "Station1", -- set to nil to walk up and sit yourself
+	-- Always land the roulette on this trend id (e.g. "PoisonChip") for testing; nil = random.
+	-- The in-game dev panel (bottom left) can do this too, without a rebuild.
+	ForceTrend = nil :: string?,
+	-- Who gets the dev panel in a live server (Studio playtests always do): these user ids, plus the
+	-- game's owner, or for a group-owned game, members at this rank or higher.
+	Admins = {} :: { number },
+	GroupRank = 254,
 }
 
 -- Round timing (seconds). One beat each for "Rock", "Paper", "Scissors" and "SHOOT!".
@@ -93,6 +100,17 @@ Config.Voxel = {
 	MaxDepth = 1.6,
 	MaxDebris = 24, -- cubes that fly off per hit (the rest of the knocked-out ones just vanish)
 	RestoreSeconds = 45, -- a wall repairs itself this long after its last hit
+}
+-- Final-victory cutscene on the match-winning round (no aim or skill check). The sting plays in full:
+-- the winner laughs in the chair, slams the table, snatches the pan off it, (cut to the scared loser)
+-- then struts up to the loser; the swing lands as the sound ends and is always a MAX launch.
+-- Seconds is used only if the sound's length can't be read. Beats are fractions of that length.
+Config.FinalVictory = {
+	SoundId = "rbxassetid://139346455723015",
+	Seconds = 5,
+	Beats = { Laugh = 0.2, Slam = 0.07, Grab = 0.07, Loser = 0.14, Walk = 0.33 },
+	StrutStuds = 9, -- how far the strut covers on camera
+	StrutStepsPerSecond = 3.2, -- footsteps per second (higher = brisker)
 }
 -- HARD hits knock the loser backwards out of the chair (studs/s).
 Config.KnockSpeed = { Out = 26, Up = 20 }

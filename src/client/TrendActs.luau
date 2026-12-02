@@ -14,6 +14,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Trends = require(Shared.Trends)
 local MatchFx = require(script.Parent.MatchFx)
 local Moves = require(script.Parent.Moves)
+local Sfx = require(script.Parent.Sfx)
 local Style = require(script.Parent.Style)
 
 local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
@@ -131,6 +132,9 @@ local function flipBottle(character: Model, state: State, landed: boolean)
 		if alpha >= 1 then
 			conn:Disconnect()
 			placeBottle(bottle, restOn)
+			if landed then
+				Sfx.at("BottleLand", to)
+			end
 			return
 		end
 		local position = from:Lerp(to, alpha) + Vector3.new(0, math.sin(math.pi * alpha) * 3.5, 0)

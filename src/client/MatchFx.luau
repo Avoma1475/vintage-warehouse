@@ -56,12 +56,23 @@ local JOINTS = {
 	RightElbow = { "RightLowerArm", "RightElbow" },
 	LeftElbow = { "LeftLowerArm", "LeftElbow" },
 }
+-- Legs and hips can be posed too (the final-victory strut), but they stay out of JOINTS: TrendActs
+-- only poses names in JOINTS, so seated dancers keep their legs still.
+local ALL_JOINTS = table.clone(JOINTS)
+ALL_JOINTS.RightHip = { "RightUpperLeg", "RightHip" }
+ALL_JOINTS.LeftHip = { "LeftUpperLeg", "LeftHip" }
+ALL_JOINTS.RightKnee = { "RightLowerLeg", "RightKnee" }
+ALL_JOINTS.LeftKnee = { "LeftLowerLeg", "LeftKnee" }
+ALL_JOINTS.Root = { "LowerTorso", "Root" }
 
 local function joint(character: Model?, which: string): Joint?
 	if not character then
 		return nil
 	end
-	local spec = JOINTS[which]
+	local spec = ALL_JOINTS[which]
+	if not spec then
+		return nil
+	end
 	local part = character:FindFirstChild(spec[1])
 	local j = part and part:FindFirstChild(spec[2])
 	if j and (j:IsA("Motor6D") or j:IsA("AnimationConstraint")) then
@@ -97,7 +108,7 @@ end
 
 local function freeze(character: Model?, seconds: number)
 	local until_ = os.clock() + seconds
-	for which in JOINTS do
+	for which in ALL_JOINTS do
 		local j = joint(character, which)
 		local state = j and poses[j]
 		if state then
@@ -108,7 +119,7 @@ local function freeze(character: Model?, seconds: number)
 end
 
 local function rest(character: Model?, freq: number?)
-	for which in JOINTS do
+	for which in ALL_JOINTS do
 		pose(character, which, Vector3.zero, 0.85, freq or 3)
 	end
 end
@@ -139,7 +150,11 @@ RunService.Stepped:Connect(function(_, dt)
 		local offset = CFrame.Angles(math.rad(state.X[1]), math.rad(state.X[2]), math.rad(state.X[3]))
 		-- If nothing animated this joint since our last write, reuse the last animated value instead of stacking.
 		local transform = j.Transform
-		local raw = if state.LastSet and transform == state.LastSet then state.Raw or CFrame.identity else transform
+		-- Fuzzy compare: reading Transform back can differ from what was written by float rounding.
+		-- An exact == then misses, the offset gets stacked onto itself every frame and an unanimated
+		-- body (a standing bot) spins its limbs around.
+		local unchanged = state.LastSet ~= nil and transform:FuzzyEq(state.LastSet, 1e-3)
+		local raw = if unchanged then state.Raw or CFrame.identity else transform
 		state.Raw = raw
 		local result = offset * raw
 		j.Transform = result

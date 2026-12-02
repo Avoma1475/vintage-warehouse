@@ -129,6 +129,19 @@ function CineCam.shot(cf: CFrame, fov: number, rate: number?)
 	speed = rate or 5
 end
 
+-- Hard cut: jump straight to a shot (no glide), like an edit between two camera angles.
+function CineCam.cut(cf: CFrame, fov: number)
+	if not active then
+		return
+	end
+	mode = "Shot"
+	targetCF = cf
+	targetFov = fov
+	local camera = workspace.CurrentCamera
+	camera.CFrame = cf
+	camera.FieldOfView = fov
+end
+
 -- Stay at `from` and follow `part` like a sports broadcast camera.
 function CineCam.track(part: BasePart, from: Vector3, rate: number?)
 	if not active then

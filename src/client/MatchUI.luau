@@ -15,6 +15,7 @@ local Oklab = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Okl
 local Motion = require(script.Parent.Motion)
 local Style = require(script.Parent.Style)
 local MatchFx = require(script.Parent.MatchFx)
+local Sfx = require(script.Parent.Sfx)
 local TrendUI = require(script.Parent.TrendUI)
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
@@ -627,6 +628,11 @@ local function onReveal(data)
 	fill(ui.Mine, data.mine, "YOU", -700, -110)
 	fill(ui.Theirs, data.theirs, "THEM", 700, 110)
 
+	if outcome == "win" then
+		Sfx.play("Win")
+	elseif outcome == "lose" then
+		Sfx.play("Lose")
+	end
 	local color, title, sub
 	if outcome == "win" then
 		color, title, sub = Style.Colors.Win, "YOU WIN!", "Grab that pan!"
@@ -816,10 +822,22 @@ function MatchUI.start()
 		elseif kind == "Spin" then
 			hideWord()
 			TrendUI.spin(data.trend, data.seconds)
+			Sfx.play("Spin")
 		elseif kind == "Play" then
 			TrendUI.play(data.trend, data.data, data.seconds, function(score)
 				ChooseRemote:FireServer(score)
 			end)
+		elseif kind == "Final" then
+			-- Match point cutscene (client/FinalCutscene): a big word while the victory sting plays.
+			popWord(if data.won then "PERFECT VICTORY!" else "UH OH...", if data.won then Style.Colors.Gold else Style.Colors.Lose)
+			local token = roundToken
+			task.delay(1.6, function()
+				if roundToken == token then
+					hideWord()
+				end
+			end)
+		elseif kind == "Chip" and data.phase == "hide" then
+			TrendUI.stop() -- Poison Chip plays on the table (client/PoisonChip), not in a panel
 		elseif kind == "Choose" then
 			task.spawn(onChoose, data.beat)
 		elseif kind == "Reveal" then
