@@ -35,13 +35,13 @@ local fovKick = 0
 local session = 0
 
 -- Follow camera tuning.
-local TRACK_FRAME = 11 -- half the visible height (studs) at the body; bigger = wider shot
-local TRACK_MAX_DISTANCE = 42 -- dolly after the body past this distance
+local TRACK_FRAME = 14 -- half the visible height (studs) at the body; bigger = wider shot
+local TRACK_MAX_DISTANCE = 50 -- dolly after the body past this distance
 local TRACK_MIN_HEIGHT = 8 -- stay at least this far above the body
 
 -- Breach cam tuning.
-local CHASE_BACK = 13 -- studs of flight path the camera rides behind the body
-local CHASE_LIFT = 2.2 -- raised a little above the path (pulled down if a ceiling is in the way)
+local CHASE_BACK = 17 -- studs of flight path the camera rides behind the body
+local CHASE_LIFT = 3 -- raised a little above the path (pulled down if a ceiling is in the way)
 local CHASE_STIFF = 9 -- how tightly the camera holds its spot on the path
 local CHASE_AFTER = 0.15 -- seconds the body must be hidden before the camera goes in after it
 local TRAIL_STEP = 0.5 -- record a path point every this many studs
@@ -240,7 +240,7 @@ RunService:BindToRenderStep("RPSCineCam", Enum.RenderPriority.Camera.Value, func
 			else Vector3.zero
 		goal = CFrame.lookAt(trackFrom, at + lead)
 		-- Wider the faster it flies, for a sense of speed.
-		fovGoal = math.clamp(60 + velocity.Magnitude * 0.08, 60, 78)
+		fovGoal = math.clamp(64 + velocity.Magnitude * 0.08, 64, 82)
 		alpha = 1 - math.exp(-16 * dt)
 		fadeBetween(trackFrom, at)
 	elseif mode == "Track" and trackPart and trackPart.Parent then
