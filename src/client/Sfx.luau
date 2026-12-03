@@ -19,6 +19,7 @@ local Sfx = {}
 -- Start  = seconds into the clip to start from; Length = seconds to play before fading out.
 -- Ids    = variants; one is picked at random each time (instead of Id).
 -- Range  = how far away (studs) a 3D sound can still be heard (default 90).
+-- Near   = within this many studs a 3D sound plays at full volume, quieter beyond (default 8).
 type Spec = {
 	Id: string?,
 	Ids: { string }?,
@@ -27,6 +28,7 @@ type Spec = {
 	Start: number?,
 	Length: number?,
 	Range: number?,
+	Near: number?,
 }
 
 Sfx.Sounds = {
@@ -49,12 +51,14 @@ Sfx.Sounds = {
 		Ids = { "rbxassetid://9114614830", "rbxassetid://9114615010" }, -- Glass Smashes 3 / 7
 		Volume = 1,
 		Speed = { 0.95, 1.1 },
+		Near = 4,
 		Range = 160,
 	},
 	WoodBreak = {
 		Ids = { "rbxassetid://9120962912", "rbxassetid://9120962910" }, -- Wood Snap Splinter 1 / 2
 		Volume = 0.9,
 		Speed = { 0.9, 1.1 },
+		Near = 4,
 		Range = 120,
 	},
 	WoodCrash = {
@@ -62,6 +66,7 @@ Sfx.Sounds = {
 		Volume = 1,
 		Speed = { 0.95, 1.08 },
 		Length = 2.2,
+		Near = 4,
 		Range = 180,
 	},
 	StoneBreak = {
@@ -74,6 +79,7 @@ Sfx.Sounds = {
 		},
 		Volume = 0.9,
 		Speed = { 0.9, 1.1 },
+		Near = 4,
 		Range = 120,
 	},
 	WallCrash = {
@@ -81,6 +87,7 @@ Sfx.Sounds = {
 		Volume = 1,
 		Speed = { 0.95, 1.05 },
 		Length = 2.5,
+		Near = 4,
 		Range = 220,
 	},
 	Rubble = {
@@ -92,11 +99,19 @@ Sfx.Sounds = {
 		Volume = 0.7,
 		Speed = { 0.9, 1.1 },
 		Length = 1.8,
+		Near = 4,
 		Range = 120,
 	},
-	DebrisRain = { Id = "rbxassetid://9114034817", Volume = 0.5, Speed = { 0.95, 1.1 }, Length = 1.6, Range = 120 },
-	Foliage = { Id = "rbxassetid://9114518245", Volume = 1, Speed = { 0.9, 1.15 }, Length = 1.4, Range = 100 },
-	Whoosh = { Id = "rbxassetid://9126229255", Volume = 0.6, Speed = { 0.95, 1.1 }, Range = 80 },
+	DebrisRain = {
+		Id = "rbxassetid://9114034817",
+		Volume = 0.5,
+		Speed = { 0.95, 1.1 },
+		Length = 1.6,
+		Near = 4,
+		Range = 120,
+	},
+	Foliage = { Id = "rbxassetid://9114518245", Volume = 1, Speed = { 0.9, 1.15 }, Length = 1.4, Near = 4, Range = 100 },
+	Whoosh = { Id = "rbxassetid://9126229255", Volume = 0.6, Speed = { 0.95, 1.1 }, Near = 4, Range = 80 },
 } :: { [string]: Spec }
 
 local function make(spec: Spec, parent: Instance): Sound
@@ -150,7 +165,7 @@ function Sfx.at(name: string, position: Vector3, loud: number?)
 	holder.Parent = workspace.Terrain
 	local sound = make(spec, holder)
 	sound.Volume *= loud or 1
-	sound.RollOffMinDistance = 8
+	sound.RollOffMinDistance = spec.Near or 8
 	sound.RollOffMaxDistance = spec.Range or 90
 	start(spec, sound, holder)
 end

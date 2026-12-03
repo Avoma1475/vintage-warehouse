@@ -28,40 +28,47 @@ local function fresh(at: Vector3): boolean
 	return true
 end
 
+-- Master level for every destruction sound (they stack up to four at once on a smash-through).
+local VOLUME = 0.45
+
+local function hear(name: string, at: Vector3, loud: number)
+	Sfx.at(name, at, loud * VOLUME)
+end
+
 local function later(seconds: number, name: string, at: Vector3, loud: number)
-	task.delay(seconds, Sfx.at, name, at, loud)
+	task.delay(seconds, hear, name, at, loud)
 end
 
 local function play(at: Vector3, kind: string, strength: number, through: boolean)
 	local loud = 0.65 + 0.35 * strength
 	if kind == "Glass" then
-		Sfx.at("GlassBreak", at, if through then 1 else 0.7 * loud)
+		hear("GlassBreak", at, if through then 1 else 0.7 * loud)
 	elseif kind == "Wood" then
-		Sfx.at("WoodBreak", at, loud)
+		hear("WoodBreak", at, loud)
 		if through then
-			Sfx.at("WoodCrash", at, loud)
+			hear("WoodCrash", at, loud)
 			later(0.1, "DebrisRain", at, 0.8 * loud)
 		end
 	elseif kind == "Foliage" then
-		Sfx.at("Foliage", at, loud)
+		hear("Foliage", at, loud)
 		if through then
-			Sfx.at("WoodBreak", at, 0.45) -- twigs snapping inside the hedge
+			hear("WoodBreak", at, 0.45) -- twigs snapping inside the hedge
 		end
 	elseif kind == "Chair" then
-		Sfx.at("WoodCrash", at, loud)
-		Sfx.at("WoodBreak", at, 0.7 * loud)
+		hear("WoodCrash", at, loud)
+		hear("WoodBreak", at, 0.7 * loud)
 	else -- Stone, Default (plaster, brick, concrete...)
 		if through then
-			Sfx.at("WallCrash", at, loud)
+			hear("WallCrash", at, loud)
 			later(0.08, "Rubble", at, loud)
 			later(0.18, "DebrisRain", at, loud)
 		else
-			Sfx.at("StoneBreak", at, loud)
+			hear("StoneBreak", at, loud)
 			later(0.06, "Rubble", at, 0.6 * loud)
 		end
 	end
 	if through then
-		Sfx.at("Whoosh", at, loud)
+		hear("Whoosh", at, loud)
 	end
 end
 
