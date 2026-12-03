@@ -2,7 +2,8 @@
 -- place: change its Id (any public Creator Store audio id). The ids come from the Obsidian note
 -- Rockpaper/Audio Id; YourTurn is the one not listed there yet.
 --   Sfx.play(name) -> Sound?       2D, on your screen only (clicks, chimes, win/lose)
---   Sfx.at(name, position)         3D, heard by anyone nearby (a chip crunch at someone's mouth)
+--   Sfx.at(name, position, loud?)  3D, heard by anyone nearby (a chip crunch at someone's mouth);
+--                                  `loud` scales the volume (default 1)
 --   Sfx.stop(sound)                fade out and remove a sound started with Sfx.play
 local ContentProvider = game:GetService("ContentProvider")
 local Debris = game:GetService("Debris")
@@ -16,7 +17,17 @@ local Sfx = {}
 
 -- Speed  = random playback-speed range so repeats don't sound copy-pasted.
 -- Start  = seconds into the clip to start from; Length = seconds to play before fading out.
-type Spec = { Id: string, Volume: number, Speed: { number }?, Start: number?, Length: number? }
+-- Ids    = variants; one is picked at random each time (instead of Id).
+-- Range  = how far away (studs) a 3D sound can still be heard (default 90).
+type Spec = {
+	Id: string?,
+	Ids: { string }?,
+	Volume: number,
+	Speed: { number }?,
+	Start: number?,
+	Length: number?,
+	Range: number?,
+}
 
 Sfx.Sounds = {
 	-- Poison Chip
@@ -33,11 +44,64 @@ Sfx.Sounds = {
 	Lose = { Id = "rbxassetid://100291570059220", Volume = 0.7 }, -- lost a round
 	-- Match point: plays in full during the final-victory cutscene, then the pan hits.
 	FinalVictory = { Id = Config.FinalVictory.SoundId, Volume = 0.9 }, -- id lives in Config (server times the cutscene to it)
+	-- Destruction (BreakSfx): Roblox's licensed ProSoundEffects library, so they never go private.
+	GlassBreak = {
+		Ids = { "rbxassetid://9114614830", "rbxassetid://9114615010" }, -- Glass Smashes 3 / 7
+		Volume = 1,
+		Speed = { 0.95, 1.1 },
+		Range = 160,
+	},
+	WoodBreak = {
+		Ids = { "rbxassetid://9120962912", "rbxassetid://9120962910" }, -- Wood Snap Splinter 1 / 2
+		Volume = 0.9,
+		Speed = { 0.9, 1.1 },
+		Range = 120,
+	},
+	WoodCrash = {
+		Ids = { "rbxassetid://9126242477", "rbxassetid://9120828793" }, -- Crate Smash / Wood Crash 6
+		Volume = 1,
+		Speed = { 0.95, 1.08 },
+		Length = 2.2,
+		Range = 180,
+	},
+	StoneBreak = {
+		Ids = { -- Rock Drop On Concrete Breaks 1 / 2 / 3 / 4 / 10
+			"rbxassetid://9118587493",
+			"rbxassetid://9118587494",
+			"rbxassetid://9118587698",
+			"rbxassetid://9118587701",
+			"rbxassetid://9118588165",
+		},
+		Volume = 0.9,
+		Speed = { 0.9, 1.1 },
+		Range = 120,
+	},
+	WallCrash = {
+		Ids = { "rbxassetid://9120479801", "rbxassetid://9120479831" }, -- Wall Crash 1 / 2
+		Volume = 1,
+		Speed = { 0.95, 1.05 },
+		Length = 2.5,
+		Range = 220,
+	},
+	Rubble = {
+		Ids = { -- Rock Cracks Rock Hitting Rock Impact Debris
+			"rbxassetid://9125869504",
+			"rbxassetid://9125869495",
+			"rbxassetid://9125869138",
+		},
+		Volume = 0.7,
+		Speed = { 0.9, 1.1 },
+		Length = 1.8,
+		Range = 120,
+	},
+	DebrisRain = { Id = "rbxassetid://9114034817", Volume = 0.5, Speed = { 0.95, 1.1 }, Length = 1.6, Range = 120 },
+	Foliage = { Id = "rbxassetid://9114518245", Volume = 1, Speed = { 0.9, 1.15 }, Length = 1.4, Range = 100 },
+	Whoosh = { Id = "rbxassetid://9126229255", Volume = 0.6, Speed = { 0.95, 1.1 }, Range = 80 },
 } :: { [string]: Spec }
 
 local function make(spec: Spec, parent: Instance): Sound
 	local sound = Instance.new("Sound")
-	sound.SoundId = spec.Id
+	sound.SoundId = if spec.Ids then spec.Ids[math.random(1, #spec.Ids)] else spec.Id or ""
 	sound.Volume = spec.Volume
 	if spec.Speed then
 		sound.PlaybackSpeed = spec.Speed[1] + math.random() * (spec.Speed[2] - spec.Speed[1])
@@ -75,7 +139,7 @@ function Sfx.play(name: string): Sound?
 	return sound
 end
 
-function Sfx.at(name: string, position: Vector3)
+function Sfx.at(name: string, position: Vector3, loud: number?)
 	local spec = Sfx.Sounds[name]
 	if not spec then
 		return
@@ -85,8 +149,9 @@ function Sfx.at(name: string, position: Vector3)
 	holder.WorldPosition = position
 	holder.Parent = workspace.Terrain
 	local sound = make(spec, holder)
+	sound.Volume *= loud or 1
 	sound.RollOffMinDistance = 8
-	sound.RollOffMaxDistance = 90
+	sound.RollOffMaxDistance = spec.Range or 90
 	start(spec, sound, holder)
 end
 
@@ -107,9 +172,11 @@ end
 task.spawn(function()
 	local list = {}
 	for _, spec in Sfx.Sounds do
-		local sound = Instance.new("Sound")
-		sound.SoundId = spec.Id
-		table.insert(list, sound)
+		for _, id in spec.Ids or { spec.Id } do
+			local sound = Instance.new("Sound")
+			sound.SoundId = id
+			table.insert(list, sound)
+		end
 	end
 	pcall(ContentProvider.PreloadAsync, ContentProvider, list)
 end)

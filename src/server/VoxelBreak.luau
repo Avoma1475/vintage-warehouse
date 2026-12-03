@@ -99,6 +99,11 @@ local PROFILE_OF: { [Enum.Material]: string } = {
 	[Enum.Material.Rock] = "Stone",
 }
 
+-- Which way `part` breaks ("Glass", "Wood", "Foliage", "Stone" or "Default"); clients pick the sound by it.
+function VoxelBreak.kindOf(part: Instance): string
+	return if part:IsA("BasePart") then PROFILE_OF[part.Material] or "Default" else "Default"
+end
+
 -- Breaks `part` where it was hit. strength 0..1 scales the dent; `velocity` (the body's, before
 -- impact) stretches the dent along a skimming hit and shifts it a little in that direction.
 -- `punch` breaks right through the block with a body-sized hole. Returns true if it broke anything.

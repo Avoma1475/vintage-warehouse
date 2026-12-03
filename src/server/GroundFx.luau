@@ -19,12 +19,16 @@ local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: num
 		local glass = part:IsA("BasePart")
 			and (part.Material == Enum.Material.Glass or part.Material == Enum.Material.Ice)
 		-- Hard enough (or it's only glass): straight through, and the body keeps flying into the room.
+		local kind = VoxelBreak.kindOf(part)
 		if speed >= V.PunchSpeed or (glass and speed >= V.GlassPunchSpeed) then
 			if VoxelBreak.punch(part, at, normal, strength, velocity) then
 				Ragdoll.holdCourse(character, velocity * V.PunchKeep, V.HoldSeconds)
+				FxRemote:FireAllClients("Break", character, at, kind, strength, true)
 			end
 		elseif speed >= V.MinSpeed then
-			VoxelBreak.hit(part, at, normal, strength, velocity)
+			if VoxelBreak.hit(part, at, normal, strength, velocity) then
+				FxRemote:FireAllClients("Break", character, at, kind, strength, false)
+			end
 		end
 	end
 	if speed >= Config.Gore.BloodMinSpeed then
@@ -52,7 +56,9 @@ local function onApproach(
 		return -- not hard enough: it'll hit the wall and dent it (handled by the slam)
 	end
 	local strength = math.clamp((speed - V.MinSpeed) / 110, 0, 1)
+	local kind = VoxelBreak.kindOf(part)
 	if VoxelBreak.punch(part, at, normal, strength, velocity) then
+		FxRemote:FireAllClients("Break", character, at, kind, strength, true)
 		Ragdoll.holdCourse(character, velocity * (if glass then V.GlassKeep else V.PunchKeep), V.HoldSeconds)
 		FxRemote:FireAllClients("Breakthrough", character, at, normal, velocity, strength)
 		if speed >= Config.Gore.BloodMinSpeed then

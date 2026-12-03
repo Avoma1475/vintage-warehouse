@@ -4,8 +4,13 @@
 --   * letterbox bars while the camera is scripted
 --   * a "broadcast" tracking shot that stays put and swings + zooms to follow a launched body
 --   * blend back to the saved gameplay camera, then hand control back, restoring what we changed
+--   * "breach cam": the tracking shot records the body's flight path. When the body smashes through
+--     a wall (or a building hides it for a moment) the camera cuts in behind it and rides that path,
+--     so it goes through the same hole the body made, never through solid wall. Anything still
+--     between the lens and the body is faded out on this screen only.
 -- Shake still comes from CameraShake (it runs right after this at Camera+1).
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Motion = require(script.Parent.Motion)
@@ -33,6 +38,154 @@ local session = 0
 local TRACK_FRAME = 11 -- half the visible height (studs) at the body; bigger = wider shot
 local TRACK_MAX_DISTANCE = 42 -- dolly after the body past this distance
 local TRACK_MIN_HEIGHT = 8 -- stay at least this far above the body
+
+-- Breach cam tuning.
+local CHASE_BACK = 13 -- studs of flight path the camera rides behind the body
+local CHASE_LIFT = 2.2 -- raised a little above the path (pulled down if a ceiling is in the way)
+local CHASE_STIFF = 9 -- how tightly the camera holds its spot on the path
+local CHASE_AFTER = 0.15 -- seconds the body must be hidden before the camera goes in after it
+local TRAIL_STEP = 0.5 -- record a path point every this many studs
+local TRAIL_MAX = 240
+local FADE_TO = 0.75 -- see-through amount for parts in the way
+
+local trail: { Vector3 } = {}
+local chasing = false
+local hiddenFor = 0
+local faded: { [BasePart]: number } = {} -- part -> its LocalTransparencyModifier before we faded it
+
+-- Raycasts only against the map (walls, hedges, the house), never bodies, rubble or chair pieces.
+local mapParams = RaycastParams.new()
+mapParams.FilterType = Enum.RaycastFilterType.Include
+local function refreshMapParams(): boolean
+	local map = workspace:FindFirstChild("Map")
+	if not map then
+		return false
+	end
+	mapParams.FilterDescendantsInstances = { map }
+	return true
+end
+
+-- Solid enough to hide a body (glass and see-through parts don't count).
+local function opaque(part: BasePart): boolean
+	return part.Transparency < 0.4 and part.Material ~= Enum.Material.Glass
+end
+
+-- Whether the map hides `to` from `from`.
+local function hidden(from: Vector3, to: Vector3): boolean
+	local dir = to - from
+	if dir.Magnitude < 1 or not refreshMapParams() then
+		return false
+	end
+	local hit = workspace:Raycast(from, dir.Unit * (dir.Magnitude - 1), mapParams)
+	return hit ~= nil and hit.Instance:IsA("BasePart") and opaque(hit.Instance)
+end
+
+-- Pulls `spot` in toward `at` if the map is in the way, so the lens never ends up inside a wall.
+local function clearOf(at: Vector3, spot: Vector3): Vector3
+	local dir = spot - at
+	if dir.Magnitude < 0.5 or not refreshMapParams() then
+		return spot
+	end
+	local hit = workspace:Raycast(at, dir, mapParams)
+	if hit then
+		return at + dir.Unit * math.max(hit.Distance - 0.8, 0.5)
+	end
+	return spot
+end
+
+local function record(at: Vector3)
+	local last = trail[#trail]
+	if not last or (at - last).Magnitude >= TRAIL_STEP then
+		table.insert(trail, at)
+		if #trail > TRAIL_MAX then
+			table.remove(trail, 1)
+		end
+	end
+end
+
+-- The point CHASE_BACK studs back along the recorded path from the body.
+local function pathBehind(at: Vector3): Vector3
+	local remaining = CHASE_BACK
+	local ahead = at
+	for i = #trail, 1, -1 do
+		local p = trail[i]
+		local step = (ahead - p).Magnitude
+		if step >= remaining then
+			return ahead + (p - ahead).Unit * remaining
+		end
+		remaining -= step
+		ahead = p
+	end
+	return ahead -- the path is shorter than that: start of the flight
+end
+
+local function chaseSpot(at: Vector3): Vector3
+	local back = pathBehind(at)
+	-- Lift above the path, but not into a ceiling or the top of the hole.
+	local lifted = clearOf(back, back + Vector3.yAxis * CHASE_LIFT)
+	return clearOf(at, lifted)
+end
+
+local function startChase()
+	if chasing or not trackPart then
+		return
+	end
+	chasing = true
+	local at = trackPart.Position
+	trackFrom = chaseSpot(at)
+	-- Hard cut to right behind the body, like an edit in an action scene. (Gliding there instead would
+	-- drag the lens through the very walls we're trying to get past.)
+	local camera = workspace.CurrentCamera
+	camera.CFrame = CFrame.lookAt(trackFrom, at)
+	fovKick += 10
+end
+
+-- Fades whatever map parts stand between the lens and the body; restores the rest.
+local function fadeBetween(from: Vector3, to: Vector3)
+	local now: { [BasePart]: boolean } = {}
+	if refreshMapParams() then
+		local start = from
+		for _ = 1, 4 do
+			local dir = to - start
+			if dir.Magnitude < 1 then
+				break
+			end
+			local hit = workspace:Raycast(start, dir.Unit * (dir.Magnitude - 1), mapParams)
+			if not hit then
+				break
+			end
+			local part = hit.Instance
+			if part:IsA("BasePart") and opaque(part) then
+				now[part] = true
+				if faded[part] == nil then
+					faded[part] = part.LocalTransparencyModifier
+				end
+				part.LocalTransparencyModifier = FADE_TO
+			end
+			start = hit.Position + dir.Unit * 0.05
+		end
+	end
+	for part, original in faded do
+		if not now[part] then
+			part.LocalTransparencyModifier = original
+			faded[part] = nil
+		end
+	end
+end
+
+local function unfadeAll()
+	for part, original in faded do
+		part.LocalTransparencyModifier = original
+	end
+	table.clear(faded)
+end
+
+local function resetTrack()
+	table.clear(trail)
+	chasing = false
+	hiddenFor = 0
+	unfadeAll()
+end
 
 -- Letterbox ------------------------------------------------------------------------------------
 local bars: { Frame } = {}
@@ -75,8 +228,24 @@ RunService:BindToRenderStep("RPSCineCam", Enum.RenderPriority.Camera.Value, func
 	local alpha = 1 - math.exp(-speed * dt)
 	local goal = targetCF
 	local fovGoal = targetFov
-	if mode == "Track" and trackPart and trackPart.Parent then
+	if mode == "Track" and trackPart and trackPart.Parent and chasing then
+		-- Breach cam: ride the flight path behind the body, looking a little ahead of where it's going.
 		local at = trackPart.Position
+		record(at)
+		trackFrom = trackFrom:Lerp(chaseSpot(at), 1 - math.exp(-CHASE_STIFF * dt))
+		trackFrom = clearOf(at, trackFrom)
+		local velocity = trackPart.AssemblyLinearVelocity
+		local lead = if velocity.Magnitude > 1
+			then velocity.Unit * math.min(velocity.Magnitude * 0.03, 4)
+			else Vector3.zero
+		goal = CFrame.lookAt(trackFrom, at + lead)
+		-- Wider the faster it flies, for a sense of speed.
+		fovGoal = math.clamp(60 + velocity.Magnitude * 0.08, 60, 78)
+		alpha = 1 - math.exp(-16 * dt)
+		fadeBetween(trackFrom, at)
+	elseif mode == "Track" and trackPart and trackPart.Parent then
+		local at = trackPart.Position
+		record(at)
 		-- Dolly after the body if it gets far, and stay above it so we look down on the flight.
 		local offset = trackFrom - at
 		local desired = trackFrom
@@ -91,6 +260,18 @@ RunService:BindToRenderStep("RPSCineCam", Enum.RenderPriority.Camera.Value, func
 		-- Zoom gently so the body stays roughly a quarter of the screen tall, never a close-up.
 		local distance = (at - trackFrom).Magnitude
 		fovGoal = math.clamp(math.deg(2 * math.atan(TRACK_FRAME / math.max(distance, 1))), 40, 70)
+		-- A building between us and the body: fade it right away, and if it stays hidden, go in after it.
+		if hidden(camera.CFrame.Position, at) then
+			hiddenFor += dt
+			fadeBetween(camera.CFrame.Position, at)
+			if hiddenFor >= CHASE_AFTER then
+				startChase()
+				goal = camera.CFrame -- hold the cut this frame; the chase takes over next frame
+			end
+		else
+			hiddenFor = 0
+			fadeBetween(camera.CFrame.Position, camera.CFrame.Position) -- nothing in the way: restore
+		end
 	end
 	camera.CFrame = camera.CFrame:Lerp(goal, alpha)
 	fovKick *= math.exp(-7 * dt)
@@ -123,6 +304,7 @@ function CineCam.shot(cf: CFrame, fov: number, rate: number?)
 	if not active then
 		return
 	end
+	resetTrack()
 	mode = "Shot"
 	targetCF = cf
 	targetFov = fov
@@ -134,6 +316,7 @@ function CineCam.cut(cf: CFrame, fov: number)
 	if not active then
 		return
 	end
+	resetTrack()
 	mode = "Shot"
 	targetCF = cf
 	targetFov = fov
@@ -147,10 +330,18 @@ function CineCam.track(part: BasePart, from: Vector3, rate: number?)
 	if not active then
 		return
 	end
+	resetTrack()
 	mode = "Track"
 	trackPart = part
 	trackFrom = from
 	speed = rate or 9
+end
+
+-- The body is smashing through a wall right now: cut in behind it and ride its path through the hole.
+function CineCam.breach(character: Model)
+	if active and mode == "Track" and trackPart and trackPart:IsDescendantOf(character) then
+		startChase()
+	end
 end
 
 -- Quick FOV punch on impact (positive = widen).
@@ -165,6 +356,11 @@ function CineCam.finish(blendSeconds: number?)
 	end
 	session += 1
 	local token = session
+	if chasing then
+		-- Inside a building: gliding home would pass through its walls, so cut straight back instead.
+		workspace.CurrentCamera.CFrame = savedCF
+	end
+	resetTrack()
 	mode = "Return"
 	targetCF = savedCF
 	targetFov = savedFov
@@ -229,6 +425,18 @@ function CineCam.followSpot(attacker: Model, victim: Model): Vector3?
 	local sign = if (workspace.CurrentCamera.CFrame.Position - mid):Dot(side) < 0 then -1 else 1
 	return v.Position - away * 10 + side * sign * 16 + Vector3.yAxis * 11
 end
+
+-- Go in after the body the moment the server says it smashed through a wall.
+local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
+Fx.OnClientEvent:Connect(function(kind: string, character: any, ...)
+	if typeof(character) ~= "Instance" or not character:IsA("Model") then
+		return
+	end
+	local through = select(4, ...) -- Break: at, material, strength, through
+	if kind == "Breakthrough" or (kind == "Break" and through == true) then
+		CineCam.breach(character)
+	end
+end)
 
 -- Wide side view of both, used for the swing itself.
 function CineCam.sideShot(attacker: Model, victim: Model): (CFrame?, number)
