@@ -222,11 +222,6 @@ local function fadeAway(part: BasePart, after: number, shrink: boolean?)
 	end)
 end
 
-local function stations(): Instance?
-	local map = workspace:FindFirstChild("Map")
-	return map and map:FindFirstChild("Stations")
-end
-
 -- Marks live under the part they're on: destroyed with it, and welded so they ride along if it moves
 -- (chairs get knocked loose). Loose debris and particles live in our own folder.
 local function attach(part: BasePart, surface: BasePart?)
