@@ -2,7 +2,7 @@
 -- dented or smashed through (VoxelBreak, via GroundFx) or a chair blown apart (Station). Each one is
 -- layered from Sfx sounds to suit the material, as a 3D sound at the spot, louder the harder it was.
 --   dent    = the material's crack/snap
---   through = a heavy crash, the crack, rubble tumbling after it and a whoosh as the body flies past
+--   through = a crash, the crack, a little rubble after it and a soft whoosh as the body flies past
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Sfx = require(script.Parent.Sfx)
@@ -47,7 +47,6 @@ local function play(at: Vector3, kind: string, strength: number, through: boolea
 		hear("WoodBreak", at, loud)
 		if through then
 			hear("WoodCrash", at, loud)
-			later(0.1, "DebrisRain", at, 0.8 * loud)
 		end
 	elseif kind == "Foliage" then
 		hear("Foliage", at, loud)
@@ -61,7 +60,6 @@ local function play(at: Vector3, kind: string, strength: number, through: boolea
 		if through then
 			hear("WallCrash", at, loud)
 			later(0.08, "Rubble", at, loud)
-			later(0.18, "DebrisRain", at, loud)
 		else
 			hear("StoneBreak", at, loud)
 			later(0.06, "Rubble", at, 0.6 * loud)

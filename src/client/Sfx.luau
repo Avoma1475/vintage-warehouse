@@ -47,48 +47,69 @@ Sfx.Sounds = {
 	-- Match point: plays in full during the final-victory cutscene, then the pan hits.
 	FinalVictory = { Id = Config.FinalVictory.SoundId, Volume = 0.9 }, -- id lives in Config (server times the cutscene to it)
 	-- Destruction (BreakSfx): Roblox's licensed ProSoundEffects library, so they never go private.
+	-- All short (clips of 1-2s, cut off under a second with a quick fade) and kept soft: up to three
+	-- of these stack on one smash-through.
 	GlassBreak = {
-		Ids = { "rbxassetid://9114614830", "rbxassetid://9114615010" }, -- Glass Smashes 3 / 7
-		Volume = 1,
-		Speed = { 0.95, 1.1 },
+		Ids = { -- Glass Smashes 7 / 1 / 2
+			"rbxassetid://9114615010",
+			"rbxassetid://9114614607",
+			"rbxassetid://9114614800",
+		},
+		Volume = 0.55,
+		Speed = { 1, 1.12 },
+		Length = 0.8,
 		Near = 4,
-		Range = 160,
+		Range = 120,
 	},
 	WoodBreak = {
-		Ids = { "rbxassetid://9120962912", "rbxassetid://9120962910" }, -- Wood Snap Splinter 1 / 2
-		Volume = 0.9,
-		Speed = { 0.9, 1.1 },
+		Ids = { -- Wood Snap Splinter 1 / 2, Wood Break 1
+			"rbxassetid://9120962912",
+			"rbxassetid://9120962910",
+			"rbxassetid://9120801590",
+		},
+		Volume = 0.6,
+		Speed = { 0.95, 1.1 },
+		Length = 0.6,
 		Near = 4,
-		Range = 120,
+		Range = 100,
 	},
 	WoodCrash = {
-		Ids = { "rbxassetid://9126242477", "rbxassetid://9120828793" }, -- Crate Smash / Wood Crash 6
-		Volume = 1,
-		Speed = { 0.95, 1.08 },
-		Length = 2.2,
-		Near = 4,
-		Range = 180,
-	},
-	StoneBreak = {
-		Ids = { -- Rock Drop On Concrete Breaks 1 / 2 / 3 / 4 / 10
-			"rbxassetid://9118587493",
-			"rbxassetid://9118587494",
-			"rbxassetid://9118587698",
-			"rbxassetid://9118587701",
-			"rbxassetid://9118588165",
+		Ids = { -- Splintering Wood Break Drop, Wood Roof Crash 3
+			"rbxassetid://9125993215",
+			"rbxassetid://9120957493",
 		},
-		Volume = 0.9,
-		Speed = { 0.9, 1.1 },
+		Volume = 0.55,
+		Speed = { 0.95, 1.08 },
+		Length = 0.8,
 		Near = 4,
 		Range = 120,
 	},
-	WallCrash = {
-		Ids = { "rbxassetid://9120479801", "rbxassetid://9120479831" }, -- Wall Crash 1 / 2
-		Volume = 1,
-		Speed = { 0.95, 1.05 },
-		Length = 2.5,
+	StoneBreak = {
+		Ids = { -- Rock Drop On Concrete Breaks 1 / 2 / 10, Shale Break 12
+			"rbxassetid://9118587493",
+			"rbxassetid://9118587494",
+			"rbxassetid://9118588165",
+			"rbxassetid://9119040650",
+		},
+		Volume = 0.6,
+		Speed = { 0.95, 1.1 },
+		Length = 0.6,
 		Near = 4,
-		Range = 220,
+		Range = 100,
+	},
+	WallCrash = {
+		Ids = { -- Shale Break Low End Crackling Rock 1 / 2 / 3 / 6 / 9
+			"rbxassetid://9119050283",
+			"rbxassetid://9119050441",
+			"rbxassetid://9119050444",
+			"rbxassetid://9119050772",
+			"rbxassetid://9119050286",
+		},
+		Volume = 0.6,
+		Speed = { 0.95, 1.05 },
+		Length = 0.9,
+		Near = 4,
+		Range = 140,
 	},
 	Rubble = {
 		Ids = { -- Rock Cracks Rock Hitting Rock Impact Debris
@@ -96,22 +117,25 @@ Sfx.Sounds = {
 			"rbxassetid://9125869495",
 			"rbxassetid://9125869138",
 		},
-		Volume = 0.7,
-		Speed = { 0.9, 1.1 },
-		Length = 1.8,
-		Near = 4,
-		Range = 120,
-	},
-	DebrisRain = {
-		Id = "rbxassetid://9114034817",
-		Volume = 0.5,
+		Volume = 0.4,
 		Speed = { 0.95, 1.1 },
-		Length = 1.6,
+		Length = 0.7,
 		Near = 4,
-		Range = 120,
+		Range = 90,
 	},
-	Foliage = { Id = "rbxassetid://9114518245", Volume = 1, Speed = { 0.9, 1.15 }, Length = 1.4, Near = 4, Range = 100 },
-	Whoosh = { Id = "rbxassetid://9126229255", Volume = 0.6, Speed = { 0.95, 1.1 }, Near = 4, Range = 80 },
+	Foliage = {
+		Ids = { -- Foliage Movement 4 / 1 / 13
+			"rbxassetid://9114518386",
+			"rbxassetid://9114518233",
+			"rbxassetid://9114518080",
+		},
+		Volume = 0.6,
+		Speed = { 0.95, 1.15 },
+		Length = 0.7,
+		Near = 4,
+		Range = 80,
+	},
+	Whoosh = { Id = "rbxassetid://9126229255", Volume = 0.35, Speed = { 1, 1.1 }, Length = 0.5, Near = 4, Range = 60 },
 } :: { [string]: Spec }
 
 local function make(spec: Spec, parent: Instance): Sound
