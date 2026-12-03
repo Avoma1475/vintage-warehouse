@@ -4,6 +4,7 @@
 -- the rest leave a jagged dent. Hitting the same spot again keeps chewing into the pieces.
 -- Each wall repairs itself RestoreSeconds after its last hit.
 local Debris = game:GetService("Debris")
+local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
@@ -63,6 +64,7 @@ local function slab(source: BasePart, frame: CFrame, lo: Vector3, hi: Vector3, r
 	end
 	local piece = source:Clone()
 	piece:ClearAllChildren()
+	piece.CollisionGroup = record.Original.CollisionGroup -- never inherit a temporary pass-through
 	piece.Size = size
 	piece.CFrame = frame * CFrame.new((lo + hi) / 2)
 	piece.Parent = record.Parent
@@ -71,10 +73,45 @@ local function slab(source: BasePart, frame: CFrame, lo: Vector3, hi: Vector3, r
 	return piece
 end
 
--- Breaks `part` where it was hit. strength 0..1 scales the size of the dent.
-function VoxelBreak.hit(part: Instance, at: Vector3, normal: Vector3, strength: number)
+-- How each material breaks: voxel size, dent radius/depth multipliers, how much flies off, and the
+-- shape of the flying bits. Glass shatters right through into shards, wood splinters, hedges give
+-- deep leafy clumps, stone chips shallowly.
+type Profile = { Size: number, Radius: number, Depth: number, Debris: number, Bit: Vector3 }
+local PROFILES: { [string]: Profile } = {
+	Glass = { Size = 0.5, Radius = 1.25, Depth = 99, Debris = 1.6, Bit = Vector3.new(1, 0.15, 1.2) },
+	Wood = { Size = 0.8, Radius = 1, Depth = 1, Debris = 1, Bit = Vector3.new(0.35, 0.3, 1.6) },
+	Foliage = { Size = 1.5, Radius = 1.3, Depth = 1.8, Debris = 0.5, Bit = Vector3.new(1, 1, 1) },
+	Stone = { Size = 1, Radius = 0.9, Depth = 0.8, Debris = 1, Bit = Vector3.new(1, 0.8, 0.9) },
+	Default = { Size = 1, Radius = 1, Depth = 1, Debris = 1, Bit = Vector3.new(1, 1, 1) },
+}
+local PROFILE_OF: { [Enum.Material]: string } = {
+	[Enum.Material.Glass] = "Glass",
+	[Enum.Material.Ice] = "Glass",
+	[Enum.Material.Wood] = "Wood",
+	[Enum.Material.WoodPlanks] = "Wood",
+	[Enum.Material.LeafyGrass] = "Foliage",
+	[Enum.Material.Concrete] = "Stone",
+	[Enum.Material.Slate] = "Stone",
+	[Enum.Material.Brick] = "Stone",
+	[Enum.Material.Cobblestone] = "Stone",
+	[Enum.Material.Granite] = "Stone",
+	[Enum.Material.Marble] = "Stone",
+	[Enum.Material.Rock] = "Stone",
+}
+
+-- Breaks `part` where it was hit. strength 0..1 scales the dent; `velocity` (the body's, before
+-- impact) stretches the dent along a skimming hit and shifts it a little in that direction.
+-- `punch` breaks right through the block with a body-sized hole. Returns true if it broke anything.
+function VoxelBreak.hit(
+	part: Instance,
+	at: Vector3,
+	normal: Vector3,
+	strength: number,
+	velocity: Vector3?,
+	punch: boolean?
+): boolean
 	if not breakable(part) then
-		return
+		return false
 	end
 	local source = part :: BasePart
 	local record = pieceOf[source]
@@ -85,32 +122,56 @@ function VoxelBreak.hit(part: Instance, at: Vector3, normal: Vector3, strength: 
 	local rec = record :: Record
 
 	local V = Config.Voxel
+	local profile = PROFILES[PROFILE_OF[source.Material] or "Default"]
+	local voxel = V.Size * profile.Size
+	if punch and profile.Size >= 0.8 then
+		voxel = V.PunchVoxel * profile.Size -- chunky blocks, not confetti (glass stays as shards)
+	end
 	local frame = source.CFrame
 	local half = source.Size / 2
 	local hitLocal = frame:PointToObjectSpace(at)
 	local normalLocal = frame:VectorToObjectSpace(normal)
-	local radius = V.MinRadius + (V.MaxRadius - V.MinRadius) * strength
-	local maxDepth = V.MinDepth + (V.MaxDepth - V.MinDepth) * strength
+	local radius = (V.MinRadius + (V.MaxRadius - V.MinRadius) * strength) * profile.Radius
+	local maxDepth = (V.MinDepth + (V.MaxDepth - V.MinDepth) * strength) * profile.Depth
+	if punch then
+		-- Through the whole thickness, wide enough for a body to fly through.
+		radius = math.max(radius, V.PunchRadius + V.PunchGrow * strength)
+		maxDepth = math.huge
+	end
+
+	-- A skimming hit gouges a longer dent along the way the body was moving.
+	local slideLocal = Vector3.zero
+	local stretch = 1
+	if velocity and velocity.Magnitude > 1 then
+		local into = math.max(-velocity:Dot(normal), 1)
+		local skim = velocity - normal * velocity:Dot(normal)
+		if skim.Magnitude > 1 then
+			slideLocal = frame:VectorToObjectSpace(skim.Unit)
+			stretch = 1 + math.clamp((skim.Magnitude / into - 0.4) / 2.5, 0, 0.8)
+			hitLocal += slideLocal * radius * 0.25 * (stretch - 1)
+		end
+	end
+	local boxRadius = radius * stretch
 
 	-- Hole box on the voxel grid (measured from the block's corner), clamped to the block.
 	local function snapLow(v: number, minimum: number): number
-		return minimum + math.floor((v - minimum) / V.Size) * V.Size
+		return minimum + math.floor((v - minimum) / voxel) * voxel
 	end
 	local function snapHigh(v: number, minimum: number): number
-		return minimum + math.ceil((v - minimum) / V.Size) * V.Size
+		return minimum + math.ceil((v - minimum) / voxel) * voxel
 	end
 	local lo = Vector3.new(
-		math.max(-half.X, snapLow(hitLocal.X - radius, -half.X)),
-		math.max(-half.Y, snapLow(hitLocal.Y - radius, -half.Y)),
-		math.max(-half.Z, snapLow(hitLocal.Z - radius, -half.Z))
+		math.max(-half.X, snapLow(hitLocal.X - boxRadius, -half.X)),
+		math.max(-half.Y, snapLow(hitLocal.Y - boxRadius, -half.Y)),
+		math.max(-half.Z, snapLow(hitLocal.Z - boxRadius, -half.Z))
 	)
 	local hi = Vector3.new(
-		math.min(half.X, snapHigh(hitLocal.X + radius, -half.X)),
-		math.min(half.Y, snapHigh(hitLocal.Y + radius, -half.Y)),
-		math.min(half.Z, snapHigh(hitLocal.Z + radius, -half.Z))
+		math.min(half.X, snapHigh(hitLocal.X + boxRadius, -half.X)),
+		math.min(half.Y, snapHigh(hitLocal.Y + boxRadius, -half.Y)),
+		math.min(half.Z, snapHigh(hitLocal.Z + boxRadius, -half.Z))
 	)
 	if hi.X - lo.X < 0.05 or hi.Y - lo.Y < 0.05 or hi.Z - lo.Z < 0.05 then
-		return
+		return false
 	end
 
 	-- Six slabs around the hole box.
@@ -125,39 +186,67 @@ function VoxelBreak.hit(part: Instance, at: Vector3, normal: Vector3, strength: 
 	local flung = 0
 	local x = lo.X
 	while x < hi.X - 0.01 do
-		local x2 = math.min(x + V.Size, hi.X)
+		local x2 = math.min(x + voxel, hi.X)
 		local y = lo.Y
 		while y < hi.Y - 0.01 do
-			local y2 = math.min(y + V.Size, hi.Y)
+			local y2 = math.min(y + voxel, hi.Y)
 			local z = lo.Z
 			while z < hi.Z - 0.01 do
-				local z2 = math.min(z + V.Size, hi.Z)
+				local z2 = math.min(z + voxel, hi.Z)
 				local cLo, cHi = Vector3.new(x, y, z), Vector3.new(x2, y2, z2)
 				local center = (cLo + cHi) / 2
 				local reach = radius * (0.55 + math.random() * 0.5)
 				-- How far into the wall this cube sits, measured from the hit surface.
 				local depth = -(center - hitLocal):Dot(normalLocal)
-				if (center - hitLocal).Magnitude > reach or depth > maxDepth then
+				-- Distance with the slide direction squashed, so the dent is an oval along the slide.
+				local offset = center - hitLocal
+				local along = offset:Dot(slideLocal)
+				local distance = math.sqrt(math.max(offset:Dot(offset) - along * along + (along / stretch) ^ 2, 0))
+				if distance > reach or depth > maxDepth then
 					slab(source, frame, cLo, cHi, rec)
-				elseif flung < V.MaxDebris then
+				elseif flung < V.MaxDebris * profile.Debris then
 					flung += 1
 					local chunk = source:Clone()
 					chunk:ClearAllChildren()
-					chunk.Size = cHi - cLo
+					chunk.Size = (cHi - cLo) * profile.Bit * (0.7 + math.random() * 0.4) -- varied, not identical cubes
 					chunk.CFrame = frame * CFrame.new(center)
 					chunk.Anchored = false
 					chunk.CanCollide = true
-					chunk.CollisionGroup = Ragdoll.DEBRIS_GROUP
+					-- Light rubble that bodies plough through (they're held on course, so it can't slow them).
+					chunk.CollisionGroup = Ragdoll.RUBBLE_GROUP
+					chunk.CustomPhysicalProperties = PhysicalProperties.new(V.RubbleDensity, 0.4, 0.1)
 					chunk.Parent = workspace
 					chunk:SetNetworkOwner(nil)
-					chunk.AssemblyLinearVelocity = normal * (8 + math.random() * 22 * (0.5 + strength))
-						+ Vector3.new(math.random() - 0.5, math.random() * 0.6, math.random() - 0.5) * 18
+					local skimDir = frame:VectorToWorldSpace(slideLocal)
+					if punch and velocity and velocity.Magnitude > 1 then
+						-- Blasted through: the rubble flies on with the body, into the room.
+						chunk.AssemblyLinearVelocity = velocity * (0.35 + math.random() * 0.4)
+							+ Vector3.new(math.random() - 0.5, math.random() * 0.8, math.random() - 0.5) * 30
+					else
+						chunk.AssemblyLinearVelocity = normal * (8 + math.random() * 22 * (0.5 + strength))
+							+ skimDir * (stretch - 1) * 25
+							+ Vector3.new(math.random() - 0.5, math.random() * 0.6, math.random() - 0.5) * 18
+					end
 					chunk.AssemblyAngularVelocity = Vector3.new(
 						math.random() - 0.5,
 						math.random() - 0.5,
 						math.random() - 0.5
 					) * 20
-					Debris:AddItem(chunk, 5 + math.random() * 3)
+					-- Lies around for a few seconds, then shrinks away (no popping out of existence).
+					task.delay(3 + math.random() * 2, function()
+						if chunk.Parent then
+							local tween = TweenService:Create(
+								chunk,
+								TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+								{ Size = chunk.Size * 0.05 }
+							)
+							tween.Completed:Connect(function()
+								chunk:Destroy()
+							end)
+							tween:Play()
+						end
+					end)
+					Debris:AddItem(chunk, 8) -- safety net
 				end
 				z = z2
 			end
@@ -175,6 +264,56 @@ function VoxelBreak.hit(part: Instance, at: Vector3, normal: Vector3, strength: 
 		source:Destroy()
 	end
 	restoreLater(rec)
+	return true
+end
+
+-- A body hitting a wall hard enough goes straight through: every wall-like block around the impact
+-- (thin along the hit direction - wall bands, glass, piers, partitions) gets a hole through its full
+-- thickness. Floors and ceilings are left alone so bodies don't drop through storeys.
+function VoxelBreak.punch(first: Instance, at: Vector3, normal: Vector3, strength: number, velocity: Vector3?): boolean
+	local V = Config.Voxel
+	local reach = (V.PunchRadius + V.PunchGrow * strength) * 1.8
+	local map = workspace:FindFirstChild("Map")
+	if not map then
+		return false
+	end
+	local params = OverlapParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = { map }
+	local broke = VoxelBreak.hit(first, at, normal, strength, velocity, true)
+	for _, part in workspace:GetPartBoundsInRadius(at, reach, params) do
+		if part ~= first and part:IsA("Part") and breakable(part) then
+			local n = part.CFrame:VectorToObjectSpace(normal)
+			local size = part.Size
+			local ax, ay, az = math.abs(n.X), math.abs(n.Y), math.abs(n.Z)
+			-- Thickness along the hit direction must be the block's smallest side.
+			local thickness = if ax >= ay and ax >= az then size.X elseif ay >= az then size.Y else size.Z
+			local aligned = math.max(ax, ay, az) > 0.8
+			local thinnest = thickness <= math.min(size.X, size.Y, size.Z) + 0.01
+			if aligned and thinnest and thickness <= 3 then
+				broke = VoxelBreak.hit(part, at, normal, strength, velocity, true) or broke
+			end
+		end
+	end
+	-- For a moment the broken edges don't collide with ragdolls, so the body sails through cleanly
+	-- instead of clipping a limb on the rim and bouncing off.
+	if broke then
+		local passed = {}
+		for _, piece in workspace:GetPartBoundsInRadius(at, reach, params) do
+			if pieceOf[piece] and piece.CollisionGroup ~= Ragdoll.PASS_GROUP then
+				passed[piece] = piece.CollisionGroup
+				piece.CollisionGroup = Ragdoll.PASS_GROUP
+			end
+		end
+		task.delay(V.PassSeconds, function()
+			for piece, group in passed do
+				if piece.Parent then
+					piece.CollisionGroup = group
+				end
+			end
+		end)
+	end
+	return broke
 end
 
 return VoxelBreak

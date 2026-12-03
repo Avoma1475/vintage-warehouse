@@ -13,7 +13,11 @@ local Ragdoll = {}
 
 Ragdoll.GROUP = "Ragdolled"
 Ragdoll.DEBRIS_GROUP = "ChairDebris"
-for _, group in { Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP } do
+-- Edges of a freshly smashed hole, briefly: a body flying through can't snag on them.
+Ragdoll.PASS_GROUP = "WallPass"
+-- Smashed wall chunks: light, and they DO collide with ragdolls, so a body ploughs them out of the way.
+Ragdoll.RUBBLE_GROUP = "Rubble"
+for _, group in { Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP, Ragdoll.PASS_GROUP, Ragdoll.RUBBLE_GROUP } do
 	if not PhysicsService:IsCollisionGroupRegistered(group) then
 		PhysicsService:RegisterCollisionGroup(group)
 	end
@@ -21,6 +25,10 @@ end
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP, false)
 -- Chair pieces start overlapping each other; letting them collide would make them explode apart.
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.DEBRIS_GROUP, Ragdoll.DEBRIS_GROUP, false)
+PhysicsService:CollisionGroupSetCollidable(Ragdoll.GROUP, Ragdoll.PASS_GROUP, false)
+-- Rubble spawns overlapping itself and the chair pieces; keep those apart so nothing explodes.
+PhysicsService:CollisionGroupSetCollidable(Ragdoll.RUBBLE_GROUP, Ragdoll.RUBBLE_GROUP, false)
+PhysicsService:CollisionGroupSetCollidable(Ragdoll.RUBBLE_GROUP, Ragdoll.DEBRIS_GROUP, false)
 
 -- [joint name] = { cone degrees, twist degrees }
 local LIMITS: { [string]: { number } } = {
@@ -63,6 +71,11 @@ local WHIP: { [string]: number } = {
 -- GroundFx relays it to clients.
 Ragdoll.Slam = Instance.new("BindableEvent")
 local SLAM_MIN = 15 -- studs/s: speed lost in one step, and speed into the surface, to count
+-- Fired just BEFORE a fast body reaches a wall (character, position, normal, speed into it, velocity,
+-- part), so the wall can be smashed open first and the body flies straight through instead of
+-- bouncing off. GroundFx decides whether it's hard enough.
+Ragdoll.Approach = Instance.new("BindableEvent")
+local APPROACH_MIN = 25 -- studs/s into a wall before we look ahead at all
 
 -- Grippy, dead-weight limbs: skid to a stop on the grass instead of bouncing and rolling forever.
 local LIMB_FRICTION = 0.9
@@ -78,6 +91,7 @@ type Saved = {
 	Made: { Instance },
 	SeatWatch: RBXScriptConnection?,
 	GroundWatch: RBXScriptConnection?,
+	Hold: { Velocity: Vector3, Until: number }?,
 }
 local saved: { [Model]: Saved } = {}
 
@@ -100,6 +114,44 @@ end
 
 function Ragdoll.isRagdolled(character: Model): boolean
 	return saved[character] ~= nil
+end
+
+-- Keeps a ragdolled body moving at `velocity` (used after it smashes through a wall, so it carries on
+-- into the room instead of stopping dead at the hole).
+-- Adds `delta` to every assembly in the body once (the root and lower torso share one).
+local function nudge(character: Model, delta: Vector3)
+	local done = {}
+	for _, part in character:GetChildren() do
+		if part:IsA("BasePart") then
+			local root = part.AssemblyRootPart or part
+			if not done[root] then
+				done[root] = true
+				root.AssemblyLinearVelocity += delta
+			end
+		end
+	end
+end
+
+-- Keeps a ragdolled body on course at `velocity` for `seconds` (falling under gravity as normal) after
+-- it smashes through a wall: rubble it hits gets shoved aside instead of slowing or deflecting it.
+-- Only the drift is corrected each frame, so the limbs still flail. Ends early on any real impact.
+function Ragdoll.holdCourse(character: Model, velocity: Vector3, seconds: number)
+	local state = saved[character]
+	if not state then
+		return
+	end
+	local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("HumanoidRootPart")
+	if torso and torso:IsA("BasePart") then
+		nudge(character, velocity - torso.AssemblyLinearVelocity)
+	end
+	state.Hold = { Velocity = velocity, Until = os.clock() + seconds }
+end
+
+function Ragdoll.releaseCourse(character: Model)
+	local state = saved[character]
+	if state then
+		state.Hold = nil
+	end
 end
 
 -- Go limp. `velocity` launches the whole body; `spin` adds tumble (rad/s).
@@ -236,8 +288,21 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 	slamParams.CollisionGroup = Ragdoll.GROUP
 	local previous = torso.AssemblyLinearVelocity
 	local lastSlam = 0
-	state.GroundWatch = RunService.Heartbeat:Connect(function()
+	local lastApproach = 0
+	state.GroundWatch = RunService.Heartbeat:Connect(function(dt)
 		local now = torso.AssemblyLinearVelocity
+		-- Look ahead along the flight: if a wall is about to be hit, say so before contact.
+		local speed = now.Magnitude
+		if speed > APPROACH_MIN and os.clock() - lastApproach > 0.06 then
+			local ahead = workspace:Raycast(torso.Position, now.Unit * (speed * dt * 3 + 3.5), slamParams)
+			if ahead and math.abs(ahead.Normal.Y) < 0.6 then
+				local into = -now:Dot(ahead.Normal)
+				if into > APPROACH_MIN then
+					lastApproach = os.clock()
+					Ragdoll.Approach:Fire(character, ahead.Position, ahead.Normal, into, now, ahead.Instance)
+				end
+			end
+		end
 		local change = (now - previous).Magnitude
 		if previous.Magnitude > SLAM_MIN and change > SLAM_MIN * 0.6 and os.clock() - lastSlam > 0.3 then
 			local hit = workspace:Raycast(torso.Position, previous.Unit * 6, slamParams)
@@ -245,7 +310,19 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 			local into = if hit then -previous:Dot(hit.Normal) else 0
 			if hit and into > SLAM_MIN then
 				lastSlam = os.clock()
+				state.Hold = nil -- a real impact: stop holding the course
 				Ragdoll.Slam:Fire(character, hit.Position, hit.Normal, into, previous, hit.Instance)
+			end
+		end
+		-- Course hold after a breakthrough: steer back onto the intended path (which still falls).
+		local hold = state.Hold
+		if hold then
+			if os.clock() > hold.Until then
+				state.Hold = nil
+			else
+				hold.Velocity += Vector3.new(0, -workspace.Gravity * dt, 0)
+				nudge(character, hold.Velocity - torso.AssemblyLinearVelocity)
+				now = torso.AssemblyLinearVelocity
 			end
 		end
 		previous = now

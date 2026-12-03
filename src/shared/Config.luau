@@ -44,15 +44,15 @@ Config.Meter = {
 Config.HitTiers = {
 	Bad = { Windup = 0.42, Swing = 0.16, HitStop = 0, After = 1.4 },
 	Normal = { Windup = 0.5, Swing = 0.1, HitStop = 0.07, After = 1.6 },
-	Hard = { Windup = 0.62, Swing = 0.09, HitStop = 0.1, Ragdoll = 2.3, After = 0.5 },
-	Launch = { Windup = 0.78, Swing = 0.08, HitStop = 0.13, Ragdoll = 3.4, After = 0.5 },
+	Hard = { Windup = 0.62, Swing = 0.09, HitStop = 0.1, Ragdoll = 2.8, After = 0.5 },
+	Launch = { Windup = 0.78, Swing = 0.08, HitStop = 0.13, Ragdoll = 4.2, After = 0.5 },
 }
--- Launch speed (studs/s): Min at 75 % power, Max at 100 %. Max carries about 95 studs, clearing the
--- hedge from the outer tables but staying well inside the lawn.
-Config.LaunchSpeed = { MinOut = 70, MaxOut = 105, MinUp = 70, MaxUp = 90 }
--- MAX: a LAUNCH with a full bar (Power or more) sends them REALLY far, about 380 studs, out past the
--- hedges onto the open lawn. Ragdoll = seconds before they're put back in their chair.
-Config.MaxLaunch = { Power = 0.96, Out = 250, Up = 150, Ragdoll = 5.5, ChairBreak = 60 }
+-- Launch speed (studs/s): Min at 75 % power, Max at 100 %. Max carries about 170 studs: past the
+-- hedges and often into the buildings around the yard.
+Config.LaunchSpeed = { MinOut = 95, MaxOut = 140, MinUp = 92, MaxUp = 120 }
+-- MAX: a LAUNCH with a full bar (Power or more) sends them REALLY far, about 650 studs (730 aimed at
+-- 45 degrees), usually into or over the buildings. Ragdoll = seconds before they're put back in their chair.
+Config.MaxLaunch = { Power = 0.96, Out = 325, Up = 195, Ragdoll = 6.5, ChairBreak = 70 }
 -- LAUNCH bodies spiral head-first like a thrown football (rad/s around the flight path) until
 -- they land or MaxSeconds pass.
 Config.Spiral = { Rate = 16, MaxSeconds = 3 }
@@ -77,8 +77,8 @@ Config.Gore = {
 	SkidMinSpeed = 30, -- horizontal speed a sliding body needs to keep carving the trench
 	SkidMaxSeconds = 0.9, -- the trench stops carving after this long
 	Droplets = { Min = 12, Max = 46 }, -- blood droplets per slam (light -> hardest)
-	SplatSeconds = 30,
-	GougeSeconds = 45,
+	SplatSeconds = 15,
+	GougeSeconds = 20,
 	MaxParts = 900,
 }
 -- Voxel destruction where a body slams into a wall (house, hedges, any plain block in the map).
@@ -90,11 +90,24 @@ Config.Voxel = {
 	MaxRadius = 2.6,
 	MinDepth = 0.6,
 	MaxDepth = 1.6,
-	MaxDebris = 24, -- cubes that fly off per hit (the rest of the knocked-out ones just vanish)
-	RestoreSeconds = 45, -- a wall repairs itself this long after its last hit
+	MaxDebris = 10, -- chunks that fly off per hit (the rest of the knocked-out ones just vanish)
+	PunchVoxel = 2, -- chunk size when a body smashes through: bold, jagged holes you can see through
+	RestoreSeconds = 20, -- a wall repairs itself this long after its last hit
+	-- Thrown through: at PunchSpeed (or GlassPunchSpeed for windows) the body smashes a hole right
+	-- through every wall piece around it (PunchRadius + PunchGrow at the hardest) and keeps PunchKeep
+	-- of its speed, so it flies on into the room and can crash through interior walls too.
+	PunchSpeed = 70,
+	GlassPunchSpeed = 25,
+	PunchRadius = 3.5,
+	PunchGrow = 1.5,
+	PunchKeep = 0.85, -- per wall smashed through (anime-style: it barely slows the body down)
+	GlassKeep = 0.95,
+	PassSeconds = 0.5, -- the hole's edges ignore ragdolls this long so limbs can't snag on them
+	HoldSeconds = 0.5, -- after smashing through, the body is held on course this long (rubble can't deflect it)
+	RubbleDensity = 0.1, -- smashed chunks are this light, so the body shoves them aside
 }
 -- HARD hits knock the loser backwards out of the chair (studs/s).
-Config.KnockSpeed = { Out = 26, Up = 20 }
+Config.KnockSpeed = { Out = 38, Up = 27 }
 -- Ragdolling hits smash the loser's chair; pieces fly back at about this speed (studs/s).
 -- The chair rebuilds itself before the loser is put back in it.
 Config.ChairBreak = { Hard = 22, Launch = 38 }

@@ -1,16 +1,23 @@
--- Blood and ground damage from ragdoll slams, built on each client (purely cosmetic):
---   * blood droplets fly as real projectiles and splat wherever they land: grass, walls, hedges,
---     tables. Splats on walls grow drips that run down the surface.
---   * a slam into a wall throws a dust cloud (the server knocks voxels out of the wall itself)
---   * a hard slam into the ground digs a crater with a torn-up rim and throws turf and dirt chunks
---   * after the hardest landings, a body still skidding fast carves a short trench
--- Every part is budgeted (Config.Gore.MaxParts, oldest removed first) and fades out on its own.
+-- Blood and surface damage from ragdoll slams, built on each client (purely cosmetic).
+-- Everything reacts to what was hit and how:
+--   * the surface type decides the damage: grass/dirt digs craters and trenches, stone cracks and
+--     chips, wood splinters, glass cracks into a web, hedges burst into leaves, plastic/metal scuffs
+--   * the landing decides the shape: steep landings dig round craters, shallow fast ones stretch
+--     them along the travel direction and pile dirt up ahead; a body lying flat leaves a longer print
+--   * drag lines follow the sliding body: wider when it slides sideways, tapering as it slows, a
+--     trench on soil and scuffs/smears on hard ground, with a mound where it stops
+--   * blood soaks into soil and leaves, beads and runs on glass and plastic; glancing drops leave
+--     teardrop splats; drips run down walls only as far as the wall goes; blood on a ceiling drips
+-- Nothing floats: every mark checks the real surface under it (shrinking or skipping where there's
+-- an edge or a gap) and is attached to the part it's on, so it vanishes if that part is destroyed
+-- and moves with it if it's knocked loose. Parts are budgeted (Config.Gore.MaxParts) and fade out.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local CameraShake = require(script.Parent.CameraShake)
 
 local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
 
@@ -18,9 +25,11 @@ local GoreFx = {}
 
 local GORE = Config.Gore
 local BLOOD = { Color3.fromRGB(156, 10, 16), Color3.fromRGB(122, 4, 10), Color3.fromRGB(92, 0, 6) }
+local BLACK = Color3.new(0, 0, 0)
 local DIRT = Color3.fromRGB(92, 64, 42)
 local MUD = Color3.fromRGB(64, 44, 30)
 local GRASS = Color3.fromRGB(96, 145, 58)
+local LEAF = Color3.fromRGB(58, 104, 40)
 local CHUNK_GROUP = "ChairDebris" -- registered by the server: doesn't hit ragdolls or each other
 
 local folder = Instance.new("Folder")
@@ -28,16 +37,163 @@ folder.Name = "GoreFx"
 folder.Parent = workspace
 
 ------------------------------------------------------------------------------------------------
--- Parts and budget
+-- Surfaces
+------------------------------------------------------------------------------------------------
+type Kind = "Soil" | "Foliage" | "Stone" | "Wood" | "Glass" | "Fabric" | "Hard"
+
+local KIND: { [Enum.Material]: Kind } = {
+	[Enum.Material.Grass] = "Soil",
+	[Enum.Material.Ground] = "Soil",
+	[Enum.Material.Mud] = "Soil",
+	[Enum.Material.Sand] = "Soil",
+	[Enum.Material.Snow] = "Soil",
+	[Enum.Material.LeafyGrass] = "Foliage",
+	[Enum.Material.Concrete] = "Stone",
+	[Enum.Material.Slate] = "Stone",
+	[Enum.Material.Brick] = "Stone",
+	[Enum.Material.Cobblestone] = "Stone",
+	[Enum.Material.Granite] = "Stone",
+	[Enum.Material.Marble] = "Stone",
+	[Enum.Material.Pavement] = "Stone",
+	[Enum.Material.Rock] = "Stone",
+	[Enum.Material.Basalt] = "Stone",
+	[Enum.Material.Limestone] = "Stone",
+	[Enum.Material.Sandstone] = "Stone",
+	[Enum.Material.Asphalt] = "Stone",
+	[Enum.Material.Wood] = "Wood",
+	[Enum.Material.WoodPlanks] = "Wood",
+	[Enum.Material.Glass] = "Glass",
+	[Enum.Material.Ice] = "Glass",
+	[Enum.Material.Fabric] = "Fabric",
+}
+
+-- How blood behaves on each surface: size, how much darker it soaks in, shine, how much it drips and
+-- how far drips run, and how many extra blobs make the splat irregular.
+local BLOOD_ON: { [Kind]: { Size: number, Darken: number, Shine: number, Drip: number, Run: number, Blobs: number } } =
+	{
+		Soil = { Size = 0.85, Darken = 0.35, Shine = 0, Drip = 0, Run = 0, Blobs = 2 },
+		Foliage = { Size = 0.45, Darken = 0.45, Shine = 0, Drip = 0, Run = 0, Blobs = 0 },
+		Fabric = { Size = 0.7, Darken = 0.3, Shine = 0, Drip = 0.3, Run = 0.4, Blobs = 1 },
+		Wood = { Size = 0.95, Darken = 0.15, Shine = 0.04, Drip = 0.8, Run = 0.8, Blobs = 3 },
+		Stone = { Size = 1, Darken = 0.1, Shine = 0.05, Drip = 0.9, Run = 1, Blobs = 3 },
+		Glass = { Size = 1.05, Darken = 0, Shine = 0.25, Drip = 1.4, Run = 1.8, Blobs = 3 },
+		Hard = { Size = 1, Darken = 0, Shine = 0.15, Drip = 1.1, Run = 1.3, Blobs = 3 },
+	}
+
+type Surface =
+	{ Part: BasePart?, Position: Vector3, Normal: Vector3, Kind: Kind, Color: Color3, Material: Enum.Material }
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.CollisionGroup = "Ragdolled" -- passes through chair pieces, turf chunks and voxel debris
+
+local function refreshFilter()
+	local ignore: { Instance } = { folder }
+	for _, player in Players:GetPlayers() do
+		if player.Character then
+			table.insert(ignore, player.Character)
+		end
+	end
+	for _, name in { "NPCs", "AimArc" } do
+		local inst = workspace:FindFirstChild(name)
+		if inst then
+			table.insert(ignore, inst)
+		end
+	end
+	rayParams.FilterDescendantsInstances = ignore
+end
+
+local function fromHit(hit: RaycastResult): Surface
+	local part = if hit.Instance:IsA("BasePart") then hit.Instance else nil
+	return {
+		Part = part,
+		Position = hit.Position,
+		Normal = hit.Normal,
+		Kind = KIND[hit.Material] or "Hard",
+		Color = if part then part.Color else Color3.fromRGB(150, 150, 150),
+		Material = hit.Material,
+	}
+end
+
+-- What's actually under `at` (looking back along the normal, deep enough to find the back of a
+-- fresh dent if the wall was just broken there).
+local function probe(at: Vector3, normal: Vector3, depth: number?): Surface?
+	local hit = workspace:Raycast(at + normal * 0.6, -normal * (depth or 1.4), rayParams)
+	return if hit then fromHit(hit) else nil
+end
+
+-- True if the surface under `point` is flush with the plane through `origin` (no edge, gap or step).
+local function supported(point: Vector3, origin: Vector3, normal: Vector3): boolean
+	local hit = workspace:Raycast(point + normal * 0.5, -normal * 1.0, rayParams)
+	if not hit or hit.Normal:Dot(normal) < 0.92 then
+		return false
+	end
+	return math.abs((hit.Position - origin):Dot(normal)) < 0.15
+end
+
+local function tangent(normal: Vector3): Vector3
+	local helper = if math.abs(normal.Y) > 0.9 then Vector3.zAxis else Vector3.yAxis
+	return helper:Cross(normal).Unit
+end
+
+local function inPlane(v: Vector3, normal: Vector3): Vector3?
+	local p = v - normal * v:Dot(normal)
+	return if p.Magnitude > 0.05 then p.Unit else nil
+end
+
+-- Biggest scale (1, 0.7, 0.49, ...) at which an ellipse of radii (major along `axis`, minor across)
+-- sits fully on the surface; nil if even `minScale` hangs off an edge.
+local function fitEllipse(
+	center: Vector3,
+	normal: Vector3,
+	axis: Vector3,
+	major: number,
+	minor: number,
+	minScale: number
+): number?
+	local cross = normal:Cross(axis)
+	local scale = 1
+	while scale >= minScale do
+		local ok = supported(center, center, normal)
+		local samples = 8
+		for i = 1, samples do
+			if not ok then
+				break
+			end
+			local a = (i / samples) * math.pi * 2
+			local p = center + axis * math.cos(a) * major * scale + cross * math.sin(a) * minor * scale
+			ok = supported(p, center, normal)
+		end
+		if ok then
+			return scale
+		end
+		scale *= 0.7
+	end
+	return nil
+end
+
+local function isWall(normal: Vector3): boolean
+	return math.abs(normal.Y) < 0.6
+end
+
+------------------------------------------------------------------------------------------------
+-- Parts, attachment and budget
 ------------------------------------------------------------------------------------------------
 local budget: { BasePart } = {}
 
-local function fadeAway(part: BasePart, after: number)
+local function fadeAway(part: BasePart, after: number, shrink: boolean?)
 	task.delay(after, function()
 		if not part.Parent then
 			return
 		end
-		local tween = TweenService:Create(part, TweenInfo.new(1.5), { Transparency = 1 })
+		-- Debris and rocks shrink away; flat marks fade out.
+		local tween = if shrink
+			then TweenService:Create(
+				part,
+				TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+				{ Size = part.Size * 0.05, Transparency = 0.6 }
+			)
+			else TweenService:Create(part, TweenInfo.new(1.5), { Transparency = 1 })
 		tween.Completed:Connect(function()
 			part:Destroy()
 		end)
@@ -45,7 +201,31 @@ local function fadeAway(part: BasePart, after: number)
 	end)
 end
 
-local function make(props: { [string]: any }, lifetime: number): BasePart
+local function stations(): Instance?
+	local map = workspace:FindFirstChild("Map")
+	return map and map:FindFirstChild("Stations")
+end
+
+-- Marks live under the part they're on: destroyed with it, and welded so they ride along if it moves
+-- (chairs get knocked loose). Loose debris and particles live in our own folder.
+local function attach(part: BasePart, surface: BasePart?)
+	if not surface or not surface.Parent then
+		part.Parent = folder
+		return
+	end
+	local group = stations()
+	if not surface.Anchored or (group and surface:IsDescendantOf(group)) then
+		part.Anchored = false
+		part.Massless = true
+		local weld = Instance.new("WeldConstraint")
+		weld.Part0 = surface
+		weld.Part1 = part
+		weld.Parent = part
+	end
+	part.Parent = surface
+end
+
+local function make(props: { [string]: any }, lifetime: number, surface: BasePart?, shrink: boolean?): BasePart
 	local part = Instance.new("Part")
 	part.Anchored = true
 	part.CanCollide = false
@@ -57,7 +237,7 @@ local function make(props: { [string]: any }, lifetime: number): BasePart
 	for k, v in props do
 		(part :: any)[k] = v
 	end
-	part.Parent = folder
+	attach(part, surface)
 	table.insert(budget, part)
 	while #budget > GORE.MaxParts do
 		local oldest = table.remove(budget, 1)
@@ -65,40 +245,30 @@ local function make(props: { [string]: any }, lifetime: number): BasePart
 			oldest:Destroy()
 		end
 	end
-	fadeAway(part, lifetime)
+	fadeAway(part, lifetime, shrink)
 	return part
 end
 
--- Frames on a surface. `flat` has X = the surface normal (for discs: Roblox cylinders run along X).
--- `onSurface` has Y = the normal and Z running along `along` (for strips and drips).
-local function tangent(normal: Vector3): Vector3
-	local helper = if math.abs(normal.Y) > 0.9 then Vector3.zAxis else Vector3.yAxis
-	return helper:Cross(normal).Unit
-end
-
+-- Frames on a surface. `flat` has X = the normal (discs: Roblox cylinders run along X).
+-- `onSurface` has Y = the normal and Z along `along` (strips, drips, cracks).
 local function flat(at: Vector3, normal: Vector3, spin: number): CFrame
 	return CFrame.fromMatrix(at, normal, tangent(normal)) * CFrame.Angles(spin, 0, 0)
 end
 
 local function onSurface(at: Vector3, normal: Vector3, along: Vector3): CFrame
-	local inPlane = along - normal * along:Dot(normal)
-	inPlane = if inPlane.Magnitude > 0.01 then inPlane.Unit else tangent(normal)
-	return CFrame.fromMatrix(at, inPlane:Cross(normal), normal)
+	local dir = inPlane(along, normal) or tangent(normal)
+	return CFrame.fromMatrix(at, dir:Cross(normal), normal)
 end
 
-local function isWall(normal: Vector3): boolean
-	return math.abs(normal.Y) < 0.6
-end
-
-local function burst(at: Vector3, color: Color3, count: number, speed: number, size: number)
+local function burst(at: Vector3, color: Color3, count: number, speed: number, size: number, texture: string?)
 	local holder = make({ Transparency = 1, Size = Vector3.one, Position = at }, 2)
 	local emitter = Instance.new("ParticleEmitter")
-	emitter.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	emitter.Texture = texture or "rbxasset://textures/particles/smoke_main.dds"
 	emitter.Color = ColorSequence.new(color)
 	emitter.Size =
 		NumberSequence.new({ NumberSequenceKeypoint.new(0, size), NumberSequenceKeypoint.new(1, size * 2.4) })
 	emitter.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 1) })
-	emitter.Lifetime = NumberRange.new(0.5, 1.1)
+	emitter.Lifetime = NumberRange.new(0.35, 0.75)
 	emitter.Speed = NumberRange.new(speed * 0.4, speed)
 	emitter.Drag = 3
 	emitter.SpreadAngle = Vector2.new(180, 180)
@@ -107,37 +277,107 @@ local function burst(at: Vector3, color: Color3, count: number, speed: number, s
 	emitter:Emit(count)
 end
 
+-- Loose bits thrown from an impact (turf, chips, splinters, shards, leaves), biased along `along`.
+local function debris(surface: Surface, along: Vector3, count: number, k: number)
+	local n = surface.Normal
+	for _ = 1, count do
+		local size = 0.5 + math.random() * (0.8 + k)
+		local material, color, shape, transparency
+		if surface.Kind == "Soil" then
+			local grassy = math.random() < 0.55
+			material = if grassy then Enum.Material.Grass else Enum.Material.Ground
+			color = if grassy then GRASS else DIRT
+			shape = Vector3.new(size, size * (0.4 + math.random() * 0.4), size * (0.7 + math.random() * 0.6))
+		elseif surface.Kind == "Wood" then
+			material, color = surface.Material, surface.Color
+			shape = Vector3.new(size * 0.25, size * 0.2, size * (1.4 + math.random()))
+		elseif surface.Kind == "Glass" then
+			material, color, transparency = Enum.Material.Glass, surface.Color, 0.35
+			shape = Vector3.new(size * 0.7, 0.06, size * (0.5 + math.random()))
+		elseif surface.Kind == "Foliage" then
+			material, color = Enum.Material.LeafyGrass, LEAF
+			shape = Vector3.one * size * 0.6
+		else
+			material, color = surface.Material, surface.Color:Lerp(BLACK, 0.1)
+			size *= 0.6
+			shape = Vector3.new(size, size * (0.5 + math.random() * 0.5), size * (0.6 + math.random() * 0.6))
+		end
+		local chunk = make({
+			Anchored = false,
+			CanCollide = true,
+			CollisionGroup = CHUNK_GROUP,
+			Material = material,
+			Color = color,
+			Transparency = transparency or 0,
+			Size = shape,
+			CFrame = CFrame.new(surface.Position + n * 0.6 + Vector3.new(math.random() - 0.5, 0, math.random() - 0.5))
+				* CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6),
+		}, 3 + math.random() * 2, nil, true)
+		chunk.AssemblyLinearVelocity = along * (5 + math.random() * 14 * (1 + k))
+			+ Vector3.new(math.random() - 0.5, 0, math.random() - 0.5) * 22
+			+ n * (14 + math.random() * 22 * (1 + k))
+		chunk.AssemblyAngularVelocity = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 30
+	end
+end
+
 ------------------------------------------------------------------------------------------------
 -- Blood
 ------------------------------------------------------------------------------------------------
-local function disc(at: Vector3, normal: Vector3, diameter: number, color: Color3, lift: number)
+local function bloodColor(index: number, kind: Kind): Color3
+	return BLOOD[index]:Lerp(BLACK, BLOOD_ON[kind].Darken)
+end
+
+local function disc(
+	at: Vector3,
+	normal: Vector3,
+	diameter: number,
+	color: Color3,
+	lift: number,
+	shine: number,
+	surface: BasePart?
+)
 	return make({
 		Shape = Enum.PartType.Cylinder,
 		Material = Enum.Material.SmoothPlastic,
-		Reflectance = 0.08,
+		Reflectance = shine,
 		Color = color,
 		Size = Vector3.new(0.03, diameter, diameter),
 		CFrame = flat(at + normal * lift, normal, math.random() * math.pi * 2),
-	}, GORE.SplatSeconds + math.random() * 4)
+	}, GORE.SplatSeconds + math.random() * 4, surface)
 end
 
--- A drip that runs down a wall from a splat, growing over a second or two.
-local function drip(at: Vector3, normal: Vector3, width: number)
-	local down = -Vector3.yAxis
-	down = (down - normal * down:Dot(normal))
-	if down.Magnitude < 0.1 then
+-- How far a drip can run straight down a wall from `at` before the wall ends or turns.
+local function runRoom(at: Vector3, normal: Vector3, down: Vector3, wanted: number): number
+	local room = 0
+	while room < wanted do
+		local nextRoom = room + 0.2
+		if not supported(at + down * nextRoom, at, normal) then
+			break
+		end
+		room = nextRoom
+	end
+	return room
+end
+
+local function drip(at: Vector3, normal: Vector3, width: number, surface: Surface)
+	local down = inPlane(-Vector3.yAxis, normal)
+	if not down then
 		return
 	end
-	down = down.Unit
-	local length = 0.6 + math.random() * 2.2
+	local profile = BLOOD_ON[surface.Kind]
+	local length = runRoom(at, normal, down, (0.5 + math.random() * 2) * profile.Run)
+	if length < 0.25 then
+		return
+	end
 	local streak = make({
 		Material = Enum.Material.SmoothPlastic,
-		Reflectance = 0.08,
-		Color = BLOOD[2],
+		Reflectance = profile.Shine,
+		Color = bloodColor(2, surface.Kind),
 		Size = Vector3.new(width, 0.03, 0.05),
 		CFrame = onSurface(at + normal * 0.035, normal, down),
-	}, GORE.SplatSeconds + 3)
-	local seconds = 0.8 + math.random() * 1.6
+	}, GORE.SplatSeconds + 3, surface.Part)
+	-- Runny surfaces (glass) drip fast, absorbent ones slowly.
+	local seconds = (0.8 + math.random() * 1.6) / math.max(profile.Run, 0.3)
 	local t0 = os.clock()
 	local conn
 	conn = RunService.Heartbeat:Connect(function()
@@ -145,7 +385,7 @@ local function drip(at: Vector3, normal: Vector3, width: number)
 		if not streak.Parent or alpha >= 1 then
 			conn:Disconnect()
 		end
-		if streak.Parent then
+		if streak.Parent and streak.Anchored then
 			local eased = 1 - (1 - alpha) ^ 2
 			local l = 0.05 + length * eased
 			streak.Size = Vector3.new(width * (1 - 0.4 * eased), 0.03, l)
@@ -154,108 +394,151 @@ local function drip(at: Vector3, normal: Vector3, width: number)
 	end)
 end
 
-local function splat(at: Vector3, normal: Vector3, size: number)
-	local plane1 = tangent(normal)
-	local plane2 = normal:Cross(plane1)
-	disc(at, normal, size, BLOOD[1], 0.02)
-	-- A few overlapping blobs so the shape is irregular, not a perfect circle.
-	for i = 1, if size > 1 then 3 else 1 do
-		local offset = (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * size * 0.6
-		disc(at + offset, normal, size * (0.4 + math.random() * 0.4), BLOOD[math.random(1, 3)], 0.022 + i * 0.002)
+local addDrop -- defined with the droplet simulation below
+
+-- A splat that fits the surface: shrinks to stay on it, skips if it can't. `glance` (0-1) and
+-- `slide` stretch it into a teardrop for drops that hit at a shallow angle.
+local function splat(surface: Surface, size: number, glance: number?, slide: Vector3?)
+	local profile = BLOOD_ON[surface.Kind]
+	local at, n = surface.Position, surface.Normal
+	size *= profile.Size
+	local scale = fitEllipse(at, n, tangent(n), size / 2, size / 2, 0.35)
+	if not scale then
+		return
 	end
-	if isWall(normal) and math.random() < 0.85 then
-		for _ = 1, if size > 1.2 then math.random(2, 4) else 1 do
-			local offset = plane1 * (math.random() - 0.5) * size * 0.7
-			drip(at + offset, normal, math.clamp(size * 0.18, 0.08, 0.3))
+	size *= scale
+	disc(at, n, size, bloodColor(1, surface.Kind), 0.02, profile.Shine, surface.Part)
+	local plane1 = tangent(n)
+	local plane2 = n:Cross(plane1)
+	for i = 1, if size > 0.8 then profile.Blobs else math.min(profile.Blobs, 1) do
+		local offset = (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * size * 0.6
+		local blob = size * (0.35 + math.random() * 0.4)
+		if supported(at + offset, at, n) then
+			disc(
+				at + offset,
+				n,
+				blob,
+				bloodColor(math.random(1, 3), surface.Kind),
+				0.022 + i * 0.002,
+				profile.Shine,
+				surface.Part
+			)
+		end
+	end
+	-- Teardrop tail for glancing hits.
+	local dir = slide and inPlane(slide, n)
+	if glance and glance > 0.45 and dir then
+		local tail = math.floor(2 + glance * 3)
+		for i = 1, tail do
+			local t = i / tail
+			local p = at + dir * size * (0.4 + t * (0.8 + glance))
+			if not supported(p, at, n) then
+				break
+			end
+			disc(p, n, size * (0.7 - 0.5 * t), bloodColor(1, surface.Kind), 0.024, profile.Shine, surface.Part)
+		end
+	end
+	if isWall(n) and math.random() < profile.Drip then
+		for _ = 1, if size > 1 then math.random(1, 3) else 1 do
+			drip(at + plane1 * (math.random() - 0.5) * size * 0.6, n, math.clamp(size * 0.18, 0.07, 0.25), surface)
+		end
+	elseif n.Y < -0.5 and profile.Drip > 0 then
+		-- On a ceiling or overhang the blood drips off and falls.
+		for _ = 1, math.random(1, 2) do
+			task.delay(0.4 + math.random() * 1.2, function()
+				addDrop(at + n * 0.2, Vector3.new(0, -2, 0), 0.12 + math.random() * 0.08)
+			end)
 		end
 	end
 end
 
--- Spatter streaks radiating out from an impact on a wall: thin, tapering lines with a drop at the tip.
-local function spatter(at: Vector3, normal: Vector3, k: number)
-	local plane1 = tangent(normal)
-	local plane2 = normal:Cross(plane1)
-	local count = math.floor(7 + 7 * k)
+-- Spatter streaks radiating out from an impact across a wall, each checked against the surface.
+local function spatter(surface: Surface, k: number, slide: Vector3)
+	local at, n = surface.Position, surface.Normal
+	local profile = BLOOD_ON[surface.Kind]
+	if profile.Size < 0.6 then
+		return -- leaves and fabric soak it up instead
+	end
+	local plane1 = tangent(n)
+	local plane2 = n:Cross(plane1)
+	local bias = inPlane(slide, n)
+	local count = math.floor(6 + 7 * k)
 	for i = 1, count do
 		local angle = (i / count) * math.pi * 2 + (math.random() - 0.5) * 0.6
 		local dir = plane1 * math.cos(angle) + plane2 * math.sin(angle)
-		local from = 0.25 + math.random() * 0.35
-		local length = 0.5 + math.random() * (1.2 + 1.8 * k)
-		local width = 0.06 + math.random() * 0.1
-		for j, part in { { 0, 1 }, { 0.5, 0.55 } } do
-			-- Two overlapping slivers, the outer one thinner, so the streak tapers.
-			local startAt = from + length * part[1]
-			local len = length * (1 - part[1])
-			make({
-				Material = Enum.Material.SmoothPlastic,
-				Reflectance = 0.08,
-				Color = BLOOD[1],
-				Size = Vector3.new(width * part[2], 0.03, len),
-				CFrame = onSurface(at + dir * (startAt + len / 2) + normal * (0.03 + j * 0.002), normal, dir),
-			}, GORE.SplatSeconds)
+		-- Streaks run longer in the direction the body was moving.
+		local along = if bias then math.max(dir:Dot(bias), 0) else 0
+		local from = 0.25 + math.random() * 0.3
+		local length = (0.4 + math.random() * (1 + 1.6 * k)) * (1 + along * 1.2)
+		local width = 0.05 + math.random() * 0.09
+		local room = 0
+		while room < length and supported(at + dir * (from + room + 0.15), at, n) do
+			room += 0.15
 		end
-		disc(at + dir * (from + length), normal, width * 2.2, BLOOD[2], 0.034)
+		if room > 0.2 then
+			for j, piece in { { 0, 1 }, { 0.5, 0.55 } } do
+				local startAt = from + room * piece[1]
+				local len = room * (1 - piece[1])
+				make({
+					Material = Enum.Material.SmoothPlastic,
+					Reflectance = profile.Shine,
+					Color = bloodColor(1, surface.Kind),
+					Size = Vector3.new(width * piece[2], 0.03, len),
+					CFrame = onSurface(at + dir * (startAt + len / 2) + n * (0.03 + j * 0.002), n, dir),
+				}, GORE.SplatSeconds, surface.Part)
+			end
+			disc(
+				at + dir * (from + room),
+				n,
+				width * 2.2,
+				bloodColor(2, surface.Kind),
+				0.034,
+				profile.Shine,
+				surface.Part
+			)
+		end
 	end
 end
 
 -- Flying droplets, simulated by raycast so each one splats exactly where it lands.
 type Drop = { Part: BasePart, Pos: Vector3, Vel: Vector3, Size: number, Life: number }
 local drops: { Drop } = {}
-local dropParams = RaycastParams.new()
-dropParams.FilterType = Enum.RaycastFilterType.Exclude
-dropParams.CollisionGroup = "Ragdolled" -- passes through chair pieces and turf chunks
 
-local function refreshDropFilter()
-	local ignore: { Instance } = { folder }
-	for _, player in Players:GetPlayers() do
-		if player.Character then
-			table.insert(ignore, player.Character)
-		end
-	end
-	local npcs = workspace:FindFirstChild("NPCs")
-	if npcs then
-		table.insert(ignore, npcs)
-	end
-	local arc = workspace:FindFirstChild("AimArc")
-	if arc then
-		table.insert(ignore, arc)
-	end
-	dropParams.FilterDescendantsInstances = ignore
+function addDrop(start: Vector3, velocity: Vector3, size: number)
+	table.insert(drops, {
+		Part = make({
+			Material = Enum.Material.SmoothPlastic,
+			Color = BLOOD[math.random(1, 2)],
+			Size = Vector3.new(size, size, size),
+			Position = start,
+		}, 3),
+		Pos = start,
+		Vel = velocity,
+		Size = size,
+		Life = 2.5,
+	})
 end
 
-local function spray(at: Vector3, normal: Vector3, incoming: Vector3, count: number, k: number)
-	refreshDropFilter()
-	local plane1 = tangent(normal)
-	local plane2 = normal:Cross(plane1)
-	-- Some of the body's slide carries into the spray.
-	local carry = (incoming - normal * incoming:Dot(normal)) * 0.25
+local function spray(surface: Surface, incoming: Vector3, count: number, k: number)
+	local at, n = surface.Position, surface.Normal
+	local plane1 = tangent(n)
+	local plane2 = n:Cross(plane1)
+	local carry = (incoming - n * incoming:Dot(n)) * 0.25 -- some of the body's slide carries into it
 	for _ = 1, count do
 		local angle = math.random() * math.pi * 2
 		local radial = plane1 * math.cos(angle) + plane2 * math.sin(angle)
 		local dir, speed, start
-		if isWall(normal) then
+		if isWall(n) then
 			-- Against a wall: drops skim out across the surface and land in a ring around the impact.
-			dir = (radial - normal * (0.03 + math.random() * 0.22)).Unit
+			dir = (radial - n * (0.03 + math.random() * 0.22)).Unit
 			speed = (7 + math.random() * 12) * (0.7 + k * 0.6)
-			start = at + normal * 0.15
+			start = at + n * 0.15
 		else
-			dir = (normal * (0.35 + math.random() * 0.8) + radial * (0.3 + math.random() * 0.9)).Unit
+			dir = (n * (0.35 + math.random() * 0.8) + radial * (0.3 + math.random() * 0.9)).Unit
 			speed = (10 + math.random() * 26) * (0.6 + k)
-			start = at + normal * 0.5
+			start = at + n * 0.5
 		end
-		local size = 0.12 + math.random() * 0.2
-		table.insert(drops, {
-			Part = make({
-				Material = Enum.Material.SmoothPlastic,
-				Color = BLOOD[math.random(1, 2)],
-				Size = Vector3.new(size, size, size),
-				Position = start,
-			}, 3),
-			Pos = start,
-			Vel = dir * speed + carry,
-			Size = size,
-			Life = 2.5,
-		})
+		addDrop(start, dir * speed + carry, 0.12 + math.random() * 0.2)
 	end
 end
 
@@ -269,19 +552,21 @@ RunService.Heartbeat:Connect(function(dt)
 		d.Life -= dt
 		local vel = d.Vel + gravity * dt
 		local step = (d.Vel + vel) * 0.5 * dt
-		local hit = workspace:Raycast(d.Pos, step, dropParams)
+		local hit = workspace:Raycast(d.Pos, step, rayParams)
 		if hit or d.Life <= 0 or not d.Part.Parent then
 			if hit then
-				local scale = if isWall(hit.Normal) then 1.3 + math.random() * 1.4 else 2.5 + math.random() * 3
-				splat(hit.Position, hit.Normal, d.Size * scale)
+				local surface = fromHit(hit)
+				local speed = vel.Magnitude
+				local glance = if speed > 1 then 1 - math.abs(vel.Unit:Dot(hit.Normal)) else 0
+				local scale = if isWall(hit.Normal) then 1.3 + math.random() * 1.4 else 2.2 + math.random() * 2.5
+				splat(surface, d.Size * scale, glance, vel)
 			end
 			d.Part:Destroy()
 			table.remove(drops, i)
 		else
 			d.Pos += step
 			d.Vel = vel
-			-- Stretch along the flight so fast drops read as streaks.
-			local stretch = math.clamp(vel.Magnitude * 0.012, 1, 3)
+			local stretch = math.clamp(vel.Magnitude * 0.012, 1, 3) -- fast drops read as streaks
 			d.Part.Size = Vector3.new(d.Size, d.Size, d.Size * stretch)
 			d.Part.CFrame = CFrame.lookAt(d.Pos, d.Pos + vel)
 		end
@@ -289,37 +574,13 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 ------------------------------------------------------------------------------------------------
--- Ground damage
+-- Dug ground registry (so new damage cuts through old damage instead of overlapping it)
 ------------------------------------------------------------------------------------------------
-local function chunks(at: Vector3, normal: Vector3, along: Vector3, count: number, k: number)
-	for _ = 1, count do
-		local size = 0.4 + math.random() * (0.7 + k * 1.2)
-		local grassy = math.random() < 0.55
-		local chunk = make({
-			Anchored = false,
-			CanCollide = true,
-			CollisionGroup = CHUNK_GROUP,
-			Material = if grassy then Enum.Material.Grass else Enum.Material.Ground,
-			Color = if grassy then GRASS else DIRT,
-			Size = Vector3.new(size, size * (0.4 + math.random() * 0.4), size * (0.7 + math.random() * 0.6)),
-			CFrame = CFrame.new(at + normal * 0.6 + Vector3.new(math.random() - 0.5, 0, math.random() - 0.5) * 2)
-				* CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6),
-		}, 7 + math.random() * 4)
-		chunk.AssemblyLinearVelocity = along * (6 + math.random() * 16 * (1 + k))
-			+ Vector3.new(math.random() - 0.5, 0, math.random() - 0.5) * 26
-			+ normal * (16 + math.random() * 26 * (1 + k))
-		chunk.AssemblyAngularVelocity = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 30
-	end
-end
-
--- Dug ground the trench and craters know about, so new damage cuts through old damage instead of
--- overlapping it: craters (circles) and trench strips (segments), plus the raised grass pieces
--- (crater rim flaps, trench edges) that a new trench or crater ploughs away.
 type Circle = { Center: Vector3, Radius: number, Expires: number }
 type Strip = { A: Vector3, B: Vector3, Half: number, Expires: number }
 local circles: { Circle } = {}
 local strips: { Strip } = {}
-local flapParts: { BasePart } = {} -- crater rim flaps
+local flapParts: { BasePart } = {} -- crater rim flaps and mounds
 local edgeParts: { BasePart } = {} -- trench grass edges
 
 local function flatDistance(a: Vector3, b: Vector3): number
@@ -365,7 +626,6 @@ local function inTrench(p: Vector3): boolean
 	return false
 end
 
--- Removes raised grass pieces whose centre is within `reach` of p (they've been dug out).
 local function plough(list: { BasePart }, p: Vector3, reach: number)
 	for i = #list, 1, -1 do
 		local piece = list[i]
@@ -378,56 +638,293 @@ local function plough(list: { BasePart }, p: Vector3, reach: number)
 	end
 end
 
--- Crater: dark mud centre on a dirt ring, with torn turf flaps tilted out around the rim.
-local function crater(at: Vector3, normal: Vector3, along: Vector3, k: number)
-	prune()
-	local radius = 1.4 + 2.6 * k
-	local life = GORE.GougeSeconds + math.random() * 5
-	-- The blast clears any trench edges and older rim flaps inside it.
-	plough(edgeParts, at, radius * 1.3)
-	plough(flapParts, at, radius * 1.2)
-	table.insert(circles, { Center = at, Radius = radius * 1.3, Expires = os.clock() + life })
-	make({
-		Shape = Enum.PartType.Cylinder,
-		Material = Enum.Material.Ground,
-		Color = DIRT,
-		Size = Vector3.new(0.06, radius * 2.6, radius * 2.6),
-		CFrame = flat(at + normal * 0.03, normal, 0),
-	}, life)
-	make({
-		Shape = Enum.PartType.Cylinder,
-		Material = Enum.Material.Mud,
-		Color = MUD,
-		Size = Vector3.new(0.07, radius * 1.5, radius * 1.5),
-		CFrame = flat(at + normal * 0.05, normal, 0),
-	}, life)
-	local flaps = math.floor(8 + 6 * k)
-	for i = 1, flaps do
-		local angle = (i / flaps) * math.pi * 2 + math.random() * 0.4
-		local outward = (tangent(normal) * math.cos(angle) + normal:Cross(tangent(normal)) * math.sin(angle)).Unit
-		local spot = at + outward * radius * (1.05 + math.random() * 0.2)
-		if inTrench(spot) then
-			continue -- don't fold turf back over an existing trench
+------------------------------------------------------------------------------------------------
+-- Impact marks per surface
+------------------------------------------------------------------------------------------------
+type Impact = {
+	K: number, -- 0 = light, 1 = MAX slam
+	Axis: Vector3, -- long axis of the body print, in the surface plane
+	Elongation: number, -- >= 1
+	Travel: Vector3?, -- slide direction in the surface plane
+	Shallow: number, -- 0 = straight down, 1 = skimming in at a low angle
+}
+
+-- Thin jagged cracks radiating from a point, longer toward the travel direction; each piece is
+-- placed only where the surface continues.
+local function cracks(surface: Surface, impact: Impact, color: Color3, count: number, reach: number)
+	local at, n = surface.Position, surface.Normal
+	local plane1 = tangent(n)
+	local plane2 = n:Cross(plane1)
+	for i = 1, count do
+		local angle = (i / count) * math.pi * 2 + math.random() * 0.5
+		local dir = plane1 * math.cos(angle) + plane2 * math.sin(angle)
+		local forward = if impact.Travel then math.max(dir:Dot(impact.Travel), 0) else 0
+		local length = (0.6 + math.random() * reach) * (1 + forward * impact.Shallow)
+		local a = at + dir * 0.2
+		local heading = dir
+		local travelled = 0
+		while travelled < length do
+			local seg = math.min(0.35 + math.random() * 0.4, length - travelled)
+			-- Wander a little each segment so the crack is jagged.
+			heading = (heading + (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * 0.5).Unit
+			heading = inPlane(heading, n) or dir
+			local b = a + heading * seg
+			if not supported(b, at, n) then
+				break
+			end
+			make({
+				Material = Enum.Material.SmoothPlastic,
+				Color = color,
+				Size = Vector3.new(math.max(0.09 - travelled * 0.02, 0.03), 0.03, seg + 0.04),
+				CFrame = onSurface((a + b) / 2 + n * 0.03, n, heading),
+			}, GORE.GougeSeconds, surface.Part)
+			a = b
+			travelled += seg
 		end
-		local width = 0.8 + math.random() * (0.8 + k)
-		local tilt = math.rad(25 + math.random() * 35)
-		local base = onSurface(spot + normal * 0.2, normal, outward)
-		local flap = make({
-			Material = if math.random() < 0.6 then Enum.Material.Grass else Enum.Material.Ground,
-			Color = if math.random() < 0.6 then GRASS else DIRT:Lerp(GRASS, 0.3),
-			Size = Vector3.new(width, 0.35 + math.random() * 0.3, 0.7 + math.random() * 0.8),
-			CFrame = base * CFrame.Angles(tilt, 0, 0),
-		}, life)
-		table.insert(flapParts, flap)
 	end
-	chunks(at, normal, along, math.floor(8 + 14 * k), k)
-	burst(at + normal * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
 end
 
--- One stretch of trench between two ground points, built in short pieces so it can stop at crater
--- edges: no dirt drawn inside a crater (the crater is already dug), no grass edges inside a crater
--- or an older trench, and rim flaps / old edges in its path are ploughed away.
-local function trenchSegment(a: Vector3, b: Vector3, normal: Vector3, width: number)
+-- A flat mark shaped like the body print (discs along the axis), fitted to the surface.
+local function bodyPrint(
+	surface: Surface,
+	impact: Impact,
+	radius: number,
+	color: Color3,
+	material: Enum.Material,
+	lift: number,
+	transparency: number
+)
+	local at, n = surface.Position, surface.Normal
+	local major = radius * impact.Elongation
+	local count = math.max(1, math.ceil((impact.Elongation - 1) * 2.5) + 1)
+	for i = 1, count do
+		local t = if count == 1 then 0 else ((i - 1) / (count - 1)) * 2 - 1
+		make({
+			Shape = Enum.PartType.Cylinder,
+			Material = material,
+			Color = color,
+			Transparency = transparency,
+			Size = Vector3.new(0.06, radius * 2, radius * 2),
+			CFrame = flat(at + impact.Axis * (major - radius) * t + n * lift, n, 0),
+		}, GORE.GougeSeconds + math.random() * 5, surface.Part)
+	end
+end
+
+-- Rock slabs bursting up out of the surface (anime-battleground style). Each slab takes the look of
+-- what was hit (grass chunks on the lawn, concrete on the patio, planks on wood), shoots up out of
+-- the ground with a little overshoot, leans outward, and later shrinks away. Only placed where the
+-- surface really continues.
+local function erupt(part: BasePart, final: CFrame, depth: number, rise: number)
+	if not part.Anchored then
+		part.CFrame = final -- welded to something that moves: just place it
+		return
+	end
+	local start = final * CFrame.new(0, -depth, 0)
+	part.CFrame = start
+	local t0 = os.clock()
+	local conn
+	conn = RunService.Heartbeat:Connect(function()
+		if not part.Parent then
+			conn:Disconnect()
+			return
+		end
+		local a = math.clamp((os.clock() - t0) / rise, 0, 1)
+		-- Back-out easing: overshoots slightly, then settles - a punchy pop out of the ground.
+		local c1 = 1.70158
+		local e = 1 + (c1 + 1) * (a - 1) ^ 3 + c1 * (a - 1) ^ 2
+		part.CFrame = start:Lerp(final, e)
+		if a >= 1 then
+			conn:Disconnect()
+		end
+	end)
+end
+
+local function rockLook(surface: Surface): (Enum.Material, Color3)
+	if surface.Kind == "Soil" then
+		if math.random() < 0.7 then
+			return Enum.Material.Grass, GRASS:Lerp(BLACK, math.random() * 0.2)
+		end
+		return Enum.Material.Ground, DIRT:Lerp(BLACK, math.random() * 0.2)
+	end
+	local shade = (math.random() - 0.5) * 0.25
+	local color = if shade > 0
+		then surface.Color:Lerp(Color3.new(1, 1, 1), shade)
+		else surface.Color:Lerp(BLACK, -shade)
+	return surface.Material, color
+end
+
+-- One slab at `spot`, leaning away from `center`.
+local function slab(surface: Surface, spot: Vector3, outward: Vector3, scale: number, life: number): BasePart
+	local n = surface.Normal
+	local material, color = rockLook(surface)
+	local dims = Vector3.new(
+		scale * (1.1 + math.random() * 0.7),
+		scale * (0.9 + math.random() * 0.9),
+		scale * (0.7 + math.random() * 0.6)
+	)
+	local lean = math.rad(25 + math.random() * 35)
+	local final = onSurface(spot + n * (dims.Y * 0.2), n, outward)
+		* CFrame.Angles(0, (math.random() - 0.5) * 0.7, 0)
+		* CFrame.Angles(-lean, 0, (math.random() - 0.5) * 0.4)
+	local rock = make({
+		Material = material,
+		Color = color,
+		Size = dims,
+		CFrame = final,
+		CastShadow = true,
+	}, life, surface.Part, true)
+	erupt(rock, final, dims.Y, 0.1 + math.random() * 0.06)
+	return rock
+end
+
+-- A ring of slabs around an impact, stretched along a skimming landing with the biggest ones shoved
+-- up ahead of it.
+local function rockRing(surface: Surface, impact: Impact, radius: number, count: number, size: number)
+	local at, n = surface.Position, surface.Normal
+	local cross = n:Cross(impact.Axis)
+	local travel = impact.Travel
+	local life = GORE.GougeSeconds + math.random() * 3
+	for i = 1, count do
+		local angle = (i / count) * math.pi * 2 + (math.random() - 0.5) * 0.5
+		local outward = (impact.Axis * math.cos(angle) + cross * math.sin(angle)).Unit
+		local spot = at
+			+ impact.Axis * math.cos(angle) * radius * impact.Elongation * (0.9 + math.random() * 0.2)
+			+ cross * math.sin(angle) * radius * (0.9 + math.random() * 0.2)
+		local ahead = if travel then outward:Dot(travel) else 0
+		if ahead < -0.4 and math.random() < impact.Shallow * 0.7 then
+			continue -- behind a skimming landing the ground is barely disturbed
+		end
+		if inTrench(spot) or not supported(spot, at, n) then
+			continue
+		end
+		local scale = size * (0.7 + math.random() * 0.6) * (1 + math.max(ahead, 0) * impact.Shallow * 0.7)
+		table.insert(flapParts, slab(surface, spot, outward, scale, life))
+	end
+end
+
+-- Soil: a crater stretched along the landing, deepest in the middle, turf torn up around the rim and
+-- piled up ahead of a skimming landing.
+local function crater(surface: Surface, impact: Impact)
+	prune()
+	local at, n = surface.Position, surface.Normal
+	local k = impact.K
+	local radius = 1.2 + 2.3 * k
+	local travel = impact.Travel
+	-- A skimming landing digs in a little ahead of where it first touched.
+	if travel then
+		at += travel * radius * 0.35 * impact.Shallow
+	end
+	local probeAt = probe(at, n)
+	if not probeAt or probeAt.Kind ~= "Soil" then
+		return false
+	end
+	at = probeAt.Position
+	local scale = fitEllipse(at, n, impact.Axis, radius * impact.Elongation * 1.35, radius * 1.35, 0.45)
+	if not scale then
+		return false
+	end
+	radius *= scale
+	local fitted: Surface = table.clone(surface)
+	fitted.Position = at
+	local major = radius * impact.Elongation
+	local life = GORE.GougeSeconds + math.random() * 5
+	plough(edgeParts, at, major * 1.3)
+	plough(flapParts, at, major * 1.2)
+	table.insert(circles, { Center = at, Radius = major * 1.3, Expires = os.clock() + life })
+	bodyPrint(fitted, impact, radius * 1.3, DIRT, Enum.Material.Ground, 0.03, 0)
+	bodyPrint(fitted, impact, radius * 0.75, MUD, Enum.Material.Mud, 0.05, 0)
+
+	-- Slabs of turf and earth burst up around the rim; a big hit adds an inner ring.
+	rockRing(fitted, impact, radius * 1.35, math.floor(9 + 7 * k), 1 + 1.6 * k)
+	if k > 0.45 then
+		rockRing(fitted, impact, radius * 0.75, math.floor(5 + 4 * k), 0.6 + 0.8 * k)
+	end
+	debris(fitted, travel or impact.Axis, math.floor(5 + 7 * k), k)
+	burst(at + n * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
+	return true
+end
+
+-- The damage for a slam on a given surface.
+local function impactMark(surface: Surface, impact: Impact, speed: number)
+	local k = impact.K
+	local n = surface.Normal
+	local along = impact.Travel or impact.Axis
+	local hard = speed >= GORE.TearMinSpeed
+	if surface.Kind == "Soil" then
+		if not (hard and not isWall(n) and crater(surface, impact)) then
+			-- Lighter landings (or no room for a crater) just scuff the dirt.
+			if fitEllipse(surface.Position, n, impact.Axis, 0.9 * impact.Elongation, 0.9, 0.5) then
+				bodyPrint(surface, impact, 0.7 + 0.5 * k, DIRT, Enum.Material.Ground, 0.03, 0.15)
+			end
+			burst(surface.Position + n * 0.4, DIRT, math.floor(8 + 14 * k), 8 + 10 * k, 0.8)
+		end
+	elseif surface.Kind == "Foliage" then
+		burst(surface.Position + n * 0.6, LEAF, math.floor(20 + 30 * k), 12 + 12 * k, 0.9)
+		debris(surface, along, math.floor(2 + 4 * k), k * 0.5)
+	elseif surface.Kind == "Glass" then
+		cracks(surface, impact, Color3.fromRGB(235, 240, 245), math.floor(8 + 8 * k), 1.5 + 2.5 * k)
+		debris(surface, along, math.floor(4 + 6 * k), k)
+	elseif surface.Kind == "Wood" then
+		if hard then
+			cracks(surface, impact, surface.Color:Lerp(BLACK, 0.6), math.floor(5 + 5 * k), 1 + 2 * k)
+			if not isWall(n) then
+				rockRing(surface, impact, 1.2 + 1.6 * k, math.floor(6 + 5 * k), 0.6 + 0.9 * k)
+			end
+		end
+		debris(surface, along, math.floor(2 + 5 * k), k)
+		burst(
+			surface.Position + n * 0.4,
+			surface.Color:Lerp(Color3.new(1, 1, 1), 0.3),
+			math.floor(8 + 12 * k),
+			8 + 8 * k,
+			0.6
+		)
+	elseif surface.Kind == "Stone" then
+		if hard then
+			cracks(surface, impact, surface.Color:Lerp(BLACK, 0.55), math.floor(6 + 6 * k), 1.2 + 2.4 * k)
+			if not isWall(n) then
+				rockRing(surface, impact, 1.4 + 2 * k, math.floor(7 + 6 * k), 0.8 + 1.2 * k)
+			end
+		end
+		bodyPrint(
+			surface,
+			impact,
+			0.6 + 0.6 * k,
+			surface.Color:Lerp(BLACK, 0.4),
+			Enum.Material.SmoothPlastic,
+			0.025,
+			0.55
+		)
+		debris(surface, along, math.floor(2 + 6 * k), k)
+		burst(
+			surface.Position + n * 0.4,
+			surface.Color:Lerp(Color3.new(1, 1, 1), 0.4),
+			math.floor(14 + 20 * k),
+			10 + 10 * k,
+			0.9
+		)
+	else
+		-- Plastic, metal, fabric: a dark scuff and a puff of dust.
+		bodyPrint(
+			surface,
+			impact,
+			0.5 + 0.5 * k,
+			surface.Color:Lerp(BLACK, 0.45),
+			Enum.Material.SmoothPlastic,
+			0.025,
+			0.5
+		)
+		burst(surface.Position + n * 0.4, Color3.fromRGB(200, 196, 186), math.floor(10 + 16 * k), 8 + 10 * k, 0.8)
+	end
+end
+
+------------------------------------------------------------------------------------------------
+-- Drag lines
+------------------------------------------------------------------------------------------------
+-- One stretch of drag line between two ground points, in short pieces that each sit on the real
+-- ground: a trench on soil, a scuff on hard surfaces, nothing on hedges. Pieces narrow or stop at
+-- edges, skip inside craters, and plough old rim flaps / trench edges out of the way.
+local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number)
 	local along = b - a
 	local length = along.Magnitude
 	if length < 0.05 then
@@ -435,49 +932,101 @@ local function trenchSegment(a: Vector3, b: Vector3, normal: Vector3, width: num
 	end
 	prune()
 	local dir = along.Unit
-	local frame0 = onSurface(a, normal, along)
-	local right = frame0.RightVector
-	local life = GORE.GougeSeconds + math.random() * 5
-	local pieces = math.max(1, math.ceil(length / 0.9))
+	local pieces = math.max(1, math.ceil(length / 0.8))
 	local step = length / pieces
+	local registered = false
 	for i = 1, pieces do
-		local center = a + dir * (step * (i - 0.5))
-		plough(flapParts, center, width / 2 + 0.4)
-		plough(edgeParts, center, width / 2 - 0.1)
-		local frame = onSurface(center + normal * 0.04, normal, along)
-		if not inCrater(center) then
-			make({
-				Material = Enum.Material.Ground,
-				Color = DIRT,
-				Size = Vector3.new(width, 0.12, step + 0.12),
-				CFrame = frame,
-			}, life)
-			make({
-				Material = Enum.Material.Mud,
-				Color = MUD,
-				Size = Vector3.new(width * 0.5, 0.13, step + 0.12),
-				CFrame = frame,
-			}, life)
+		local guess = a + dir * (step * (i - 0.5))
+		local hit = workspace:Raycast(guess + Vector3.new(0, 1.5, 0), Vector3.new(0, -3, 0), rayParams)
+		if not hit or isWall(hit.Normal) then
+			continue
 		end
-		for _, side in { -1, 1 } do
-			local edgeSpot = center + right * side * (width / 2 + 0.15)
-			if not inCrater(edgeSpot) and not inTrench(edgeSpot) then
-				local edge = make({
-					Material = Enum.Material.Grass,
-					Color = GRASS,
-					Size = Vector3.new(0.45, 0.3 + math.random() * 0.25, step + 0.08),
-					CFrame = frame
-						* CFrame.new(side * (width / 2 + 0.15), 0.08, 0)
-						* CFrame.Angles(0, 0, math.rad(side * (15 + math.random() * 25))),
-				}, life)
-				table.insert(edgeParts, edge)
+		local surface = fromHit(hit)
+		local center, n = surface.Position, surface.Normal
+		local frame = onSurface(center + n * 0.04, n, dir)
+		local right = frame.RightVector
+		-- Narrow the line where the ground runs out at the sides.
+		local w = width
+		while
+			w > 0.4
+			and not (supported(center + right * w / 2, center, n) and supported(center - right * w / 2, center, n))
+		do
+			w *= 0.7
+		end
+		if w <= 0.4 then
+			continue
+		end
+		if surface.Kind == "Soil" then
+			plough(flapParts, center, w / 2 + 0.4)
+			plough(edgeParts, center, w / 2 - 0.1)
+			local life = GORE.GougeSeconds + math.random() * 5
+			if not inCrater(center) then
+				make({
+					Material = Enum.Material.Ground,
+					Color = DIRT,
+					Size = Vector3.new(w, 0.12, step + 0.12),
+					CFrame = frame,
+				}, life, surface.Part)
+				-- The dark core shows how hard it dug: wide when fast, a thin line as it slows.
+				if depth > 0.2 then
+					make({
+						Material = Enum.Material.Mud,
+						Color = MUD,
+						Size = Vector3.new(w * 0.55 * depth, 0.13, step + 0.12),
+						CFrame = frame,
+					}, life, surface.Part)
+				end
+			end
+			for _, side in { -1, 1 } do
+				local edgeSpot = center + right * side * (w / 2 + 0.15)
+				if not inCrater(edgeSpot) and not inTrench(edgeSpot) and supported(edgeSpot, center, n) then
+					local edge = make({
+						Material = Enum.Material.Grass,
+						Color = GRASS,
+						Size = Vector3.new(0.4, (0.2 + math.random() * 0.25) * (0.6 + depth * 0.6), step + 0.08),
+						CFrame = frame
+							* CFrame.new(side * (w / 2 + 0.15), 0.06, 0)
+							* CFrame.Angles(0, 0, math.rad(side * (15 + math.random() * 25))),
+					}, life, surface.Part)
+					table.insert(edgeParts, edge)
+				end
+			end
+			-- Ground ripping up along the edges as the body ploughs through.
+			if math.random() < 0.3 * depth then
+				local side = if math.random() < 0.5 then -1 else 1
+				local spot = center + right * side * (w / 2 + 0.3)
+				if supported(spot, center, n) then
+					table.insert(flapParts, slab(surface, spot, right * side, 0.5 + 0.6 * depth, GORE.GougeSeconds))
+				end
+			end
+			registered = true
+		elseif surface.Kind ~= "Foliage" then
+			-- Hard ground: a translucent scuff, darker on light surfaces.
+			make({
+				Material = Enum.Material.SmoothPlastic,
+				Color = surface.Color:Lerp(BLACK, 0.5),
+				Transparency = 0.45,
+				Size = Vector3.new(w * 0.6, 0.03, step + 0.1),
+				CFrame = frame,
+			}, GORE.GougeSeconds, surface.Part)
+			-- Ground ripping up along the edges as the body ploughs through.
+			if math.random() < 0.2 * depth then
+				local side = if math.random() < 0.5 then -1 else 1
+				local spot = center + right * side * (w / 2 + 0.3)
+				if supported(spot, center, n) then
+					table.insert(flapParts, slab(surface, spot, right * side, 0.5 + 0.6 * depth, GORE.GougeSeconds))
+				end
 			end
 		end
 	end
-	table.insert(strips, { A = a, B = b, Half = width / 2 + 0.05, Expires = os.clock() + life })
+	if registered then
+		table.insert(strips, { A = a, B = b, Half = width / 2 + 0.05, Expires = os.clock() + GORE.GougeSeconds })
+	end
 end
 
--- Follow a body that's still sliding fast after a slam and carve the trench as it goes.
+-- Follows a body sliding after a slam and draws the drag line under it. Width comes from how the
+-- body lies relative to the slide (sideways = wide), depth and width taper as it slows, and on soil
+-- a small mound of dirt is pushed up where it stops.
 local carving: { [Model]: number } = setmetatable({}, { __mode = "k" }) :: any
 local carveCount = 0
 local function carve(character: Model, k: number, bloody: boolean)
@@ -489,38 +1038,56 @@ local function carve(character: Model, k: number, bloody: boolean)
 	carveCount += 1
 	local my = carveCount
 	carving[character] = my
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { character, folder }
-	params.CollisionGroup = "Ragdolled"
-	local width = 0.9 + 0.9 * k
 	task.spawn(function()
 		local last: Vector3? = nil
+		local lastSurface: Surface? = nil
+		local lastDir = Vector3.zAxis
+		local stoppedSlow = false
 		local t0 = os.clock()
 		while carving[character] == my and torso.Parent and os.clock() - t0 < GORE.SkidMaxSeconds do
 			task.wait(0.05)
 			local v = torso.AssemblyLinearVelocity
-			local sliding = Vector3.new(v.X, 0, v.Z).Magnitude
-			local hit = workspace:Raycast(torso.Position, Vector3.new(0, -3.5, 0), params)
+			local slide = Vector3.new(v.X, 0, v.Z)
+			local sliding = slide.Magnitude
+			local hit = workspace:Raycast(torso.Position, Vector3.new(0, -3.5, 0), rayParams)
 			if not hit or isWall(hit.Normal) then
 				last = nil -- airborne (bounced): leave a gap
 			elseif sliding < GORE.SkidMinSpeed then
+				stoppedSlow = true
 				break
 			else
+				local dir = slide.Unit
+				lastDir = dir
+				local sideways = math.abs(torso.CFrame.RightVector:Dot(dir))
+				local pace = math.clamp(sliding / 45, 0.35, 1.1)
+				local width = (0.6 + 0.9 * sideways) * (0.8 + 0.5 * k) * pace
 				if last and (hit.Position - last).Magnitude > 0.5 then
-					trenchSegment(last, hit.Position, hit.Normal, width * math.clamp(sliding / 40, 0.6, 1.2))
-					if math.random() < 0.12 then
-						chunks(hit.Position, hit.Normal, Vector3.new(v.X, 0, v.Z).Unit, 1, k * 0.5)
+					dragSegment(last, hit.Position, width, pace)
+					local surface = fromHit(hit)
+					lastSurface = surface
+					if math.random() < 0.1 then
+						debris(surface, dir, 1, k * 0.4)
 					end
-					if bloody and math.random() < 0.2 then
-						splat(
-							hit.Position + Vector3.new(math.random() - 0.5, 0, math.random() - 0.5),
-							hit.Normal,
-							0.6 + math.random() * 0.9
-						)
+					local smear = if surface.Kind == "Soil" then 0.15 elseif surface.Kind == "Foliage" then 0 else 0.45
+					if bloody and math.random() < smear then
+						splat(surface, 0.5 + math.random() * 0.8, 0.8, dir)
 					end
 				end
 				last = hit.Position
+			end
+		end
+		-- Dirt shoved up in front of the body where it came to rest.
+		if stoppedSlow and last and lastSurface and lastSurface.Kind == "Soil" then
+			local front = last + lastDir * 0.6
+			if supported(front, last, lastSurface.Normal) and not inTrench(front) then
+				local mound = make({
+					Material = Enum.Material.Ground,
+					Color = DIRT:Lerp(GRASS, 0.15),
+					Size = Vector3.new(1.2 + k, 0.35 + 0.3 * k, 0.8),
+					CFrame = onSurface(front + lastSurface.Normal * 0.1, lastSurface.Normal, lastDir)
+						* CFrame.Angles(math.rad(-15), 0, 0),
+				}, GORE.GougeSeconds, lastSurface.Part)
+				table.insert(flapParts, mound)
 			end
 		end
 		if carving[character] == my then
@@ -532,39 +1099,175 @@ end
 ------------------------------------------------------------------------------------------------
 -- Slam
 ------------------------------------------------------------------------------------------------
-local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: number, velocity: Vector3)
-	local k = math.clamp((speed - GORE.BloodMinSpeed) / 130, 0, 1) -- 0 = light, 1 = MAX slam
-	local wall = isWall(normal)
-	local slide = Vector3.new(velocity.X, 0, velocity.Z)
-	local along = if slide.Magnitude > 1 then slide.Unit else tangent(normal)
+-- `through` = the body smashed straight through (Breakthrough handles the wall): just a mist of blood.
+local function onSlam(
+	character: Model,
+	at: Vector3,
+	normal: Vector3,
+	speed: number,
+	velocity: Vector3,
+	through: boolean?
+)
+	refreshFilter()
+	-- Re-check the surface here: the server may have just knocked a dent into this wall.
+	local found = probe(at, normal, 3)
+	local solid = found ~= nil
+	local surface: Surface = found
+		or {
+			Part = nil,
+			Position = at,
+			Normal = normal,
+			Kind = "Hard",
+			Color = Color3.fromRGB(200, 196, 186),
+			Material = Enum.Material.SmoothPlastic,
+		}
+	local n = surface.Normal
+	local k = math.clamp((speed - GORE.BloodMinSpeed) / 130, 0, 1)
+	if through then
+		local d = GORE.Droplets
+		spray(surface, velocity, math.floor((d.Min + (d.Max - d.Min) * k) * 0.5), k)
+		return
+	end
 
-	-- Blood: a splat where the body hit, then a spray of droplets that land wherever they land.
-	if wall then
-		-- A compact splat where the body hit, with spatter radiating out across the wall.
-		splat(at, normal, 0.7 + 1.1 * k)
-		spatter(at, normal, k)
-	else
-		splat(at, normal, 1.4 + 3.2 * k)
+	-- How the body came in: straight down vs skimming, and how it was lying.
+	local into = math.max(-velocity:Dot(n), 1)
+	local travel = inPlane(velocity, n)
+	local skim = (velocity - n * velocity:Dot(n)).Magnitude
+	local shallow = math.clamp((skim / into - 0.5) / 2, 0, 1)
+	local axis = travel or tangent(n)
+	local lying = 0
+	local torso = character and character:FindFirstChild("UpperTorso")
+	if torso and torso:IsA("BasePart") then
+		local bodyAxis = inPlane(torso.CFrame.UpVector, n)
+		if bodyAxis then
+			lying = 1 - math.abs(torso.CFrame.UpVector:Dot(n)) -- 1 = lying flat along the surface
+			-- A flat body prints along its own length unless it's skimming hard.
+			axis = if shallow > 0.5 and travel then travel else bodyAxis
+		end
+	end
+	local impact: Impact = {
+		K = k,
+		Axis = axis,
+		Elongation = 1 + shallow * 1.4 + lying * 0.5,
+		Travel = travel,
+		Shallow = shallow,
+	}
+
+	-- Blood: a splat where the body hit, spatter across walls, droplets that land where they land.
+	if solid and isWall(n) then
+		splat(surface, 0.7 + 1.1 * k)
+		spatter(surface, k, velocity)
+	elseif solid then
+		splat(surface, 1.4 + 3 * k, shallow, velocity)
 	end
 	local d = GORE.Droplets
-	spray(at, normal, velocity, math.floor(d.Min + (d.Max - d.Min) * k), k)
+	local count = math.floor(d.Min + (d.Max - d.Min) * k)
+	if surface.Kind == "Foliage" then
+		count = math.floor(count * 0.4) -- leaves catch most of it
+	end
+	spray(surface, velocity, count, k)
 
-	if wall then
-		-- The server knocks voxels out of the wall; add the dust cloud here.
-		burst(at + normal * 0.5, Color3.fromRGB(200, 196, 186), math.floor(16 + 20 * k), 10 + 10 * k, 0.9)
-	elseif speed >= GORE.TearMinSpeed then
-		crater(at, normal, along, k)
-		-- Only the hardest landings keep carving a (short) trench as they skid.
-		if slide.Magnitude > GORE.SkidMinSpeed then
-			carve(character, k, true)
+	if solid then
+		impactMark(surface, impact, speed)
+	else
+		burst(at + normal * 0.5, surface.Color, math.floor(16 + 20 * k), 10 + 10 * k, 0.9)
+	end
+
+	-- A hard landing that keeps sliding drags a line behind the body.
+	if not isWall(n) and speed >= GORE.TearMinSpeed and skim > GORE.SkidMinSpeed then
+		carve(character, k, true)
+	end
+end
+
+------------------------------------------------------------------------------------------------
+-- Breakthrough: a body smashed straight through a wall
+------------------------------------------------------------------------------------------------
+-- Anime-style: a shockwave ring bursts across the wall, dust explodes out of both sides, rubble
+-- flies on with the body, and the camera shakes for anyone close.
+local function breakthrough(character: Model?, at: Vector3, normal: Vector3, velocity: Vector3, strength: number)
+	refreshFilter()
+	local wall = probe(at, normal, 3)
+	local color = if wall then wall.Color else Color3.fromRGB(170, 160, 150)
+	local material = if wall then wall.Material else Enum.Material.Concrete
+	local dir = if velocity.Magnitude > 1 then velocity.Unit else -normal
+	local dust = color:Lerp(Color3.new(1, 1, 1), 0.45)
+
+	-- Shockwave ring flat on the wall, racing outward.
+	local ring = make({
+		Shape = Enum.PartType.Cylinder,
+		Material = Enum.Material.Neon,
+		Color = Color3.new(1, 1, 1),
+		Transparency = 0.25,
+		Size = Vector3.new(0.15, 2, 2),
+		CFrame = flat(at + normal * 0.2, normal, 0),
+	}, 1)
+	local size = 14 + 12 * strength
+	local t0 = os.clock()
+	local conn
+	conn = RunService.RenderStepped:Connect(function()
+		local alpha = math.clamp((os.clock() - t0) / 0.35, 0, 1)
+		if not ring.Parent or alpha >= 1 then
+			conn:Disconnect()
+			if ring.Parent then
+				ring:Destroy()
+			end
+			return
+		end
+		local d = 2 + (1 - (1 - alpha) ^ 3) * size
+		ring.Size = Vector3.new(0.15, d, d)
+		ring.Transparency = 0.25 + 0.75 * alpha
+	end)
+
+	-- Dust blasting out of the front, and out of the far side where the body comes through.
+	-- Short, thin puffs off the wall faces, kept out of the hole so the body stays visible.
+	burst(at + normal * 2.5, dust, math.floor(10 + 10 * strength), 10 + 8 * strength, 0.9)
+	burst(at - normal * 3, dust, math.floor(8 + 8 * strength), 8 + 6 * strength, 0.8)
+
+	-- Rubble flying through with the body.
+	for _ = 1, math.floor(3 + 3 * strength) do
+		local s = 0.8 + math.random() * 1.2
+		local chunk = make({
+			Anchored = false,
+			CanCollide = true,
+			CollisionGroup = "Rubble", -- light, and shoved aside by the body flying through
+			CustomPhysicalProperties = PhysicalProperties.new(Config.Voxel.RubbleDensity, 0.4, 0.1),
+			Material = material,
+			Color = color,
+			Size = Vector3.new(s, s * (0.5 + math.random() * 0.5), s * (0.6 + math.random() * 0.8)),
+			CFrame = CFrame.new(
+				at - normal * 0.6 + Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 3
+			) * CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6),
+		}, 3 + math.random() * 2, nil, true)
+		chunk.AssemblyLinearVelocity = dir * velocity.Magnitude * (0.3 + math.random() * 0.45)
+			+ Vector3.new(math.random() - 0.5, math.random() * 0.7, math.random() - 0.5) * 28
+		chunk.AssemblyAngularVelocity = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 30
+	end
+
+	-- Camera shake: hard for the one flying through, scaled by distance for everyone else.
+	local me = Players.LocalPlayer.Character
+	local root = me and me:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if me and me == character then
+		CameraShake.shake({ Rotation = 4 + 3 * strength, Position = 0.5, FadeOut = 0.7 })
+	elseif root then
+		local distance = (root.Position - at).Magnitude
+		if distance < 80 then
+			local falloff = 1 - distance / 80
+			CameraShake.shake({ Rotation = (2 + 3 * strength) * falloff, Position = 0.3 * falloff, FadeOut = 0.5 })
 		end
 	end
 end
 
 function GoreFx.start()
-	Fx.OnClientEvent:Connect(function(kind: string, character, at, normal, speed, velocity)
-		if kind == "Slam" and typeof(at) == "Vector3" and typeof(normal) == "Vector3" then
-			onSlam(character, at, normal, speed, velocity)
+	Fx.OnClientEvent:Connect(function(kind: string, character, a, b, c, d, e)
+		if kind == "Slam" and typeof(a) == "Vector3" and typeof(b) == "Vector3" then
+			onSlam(character, a, b, c, d, e == true)
+		elseif
+			kind == "Breakthrough"
+			and typeof(a) == "Vector3"
+			and typeof(b) == "Vector3"
+			and typeof(c) == "Vector3"
+		then
+			breakthrough(character, a, b, c, d)
 		end
 	end)
 end

@@ -12,17 +12,59 @@ local FxRemote: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForC
 local GroundFx = {}
 
 local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: number, velocity: Vector3, part: Instance?)
+	local V = Config.Voxel
 	local wall = math.abs(normal.Y) < 0.6
-	if wall and part and speed >= Config.Voxel.MinSpeed then
-		VoxelBreak.hit(part, at, normal, math.clamp((speed - Config.Voxel.MinSpeed) / 110, 0, 1))
+	if wall and part and speed >= math.min(V.MinSpeed, V.GlassPunchSpeed) then
+		local strength = math.clamp((speed - V.MinSpeed) / 110, 0, 1)
+		local glass = part:IsA("BasePart")
+			and (part.Material == Enum.Material.Glass or part.Material == Enum.Material.Ice)
+		-- Hard enough (or it's only glass): straight through, and the body keeps flying into the room.
+		if speed >= V.PunchSpeed or (glass and speed >= V.GlassPunchSpeed) then
+			if VoxelBreak.punch(part, at, normal, strength, velocity) then
+				Ragdoll.holdCourse(character, velocity * V.PunchKeep, V.HoldSeconds)
+			end
+		elseif speed >= V.MinSpeed then
+			VoxelBreak.hit(part, at, normal, strength, velocity)
+		end
 	end
 	if speed >= Config.Gore.BloodMinSpeed then
 		FxRemote:FireAllClients("Slam", character, at, normal, speed, velocity)
 	end
 end
 
+-- A fast body is about to reach a wall: if it's hard enough to go through, smash the hole open before
+-- contact so it flies straight through like an anime fight scene, barely slowing down.
+local function onApproach(
+	character: Model,
+	at: Vector3,
+	normal: Vector3,
+	speed: number,
+	velocity: Vector3,
+	part: Instance?
+)
+	local V = Config.Voxel
+	if not part then
+		return
+	end
+	local glass = part:IsA("BasePart") and (part.Material == Enum.Material.Glass or part.Material == Enum.Material.Ice)
+	if speed < V.PunchSpeed and not (glass and speed >= V.GlassPunchSpeed) then
+		Ragdoll.releaseCourse(character) -- this wall will stop it: don't force it into the wall
+		return -- not hard enough: it'll hit the wall and dent it (handled by the slam)
+	end
+	local strength = math.clamp((speed - V.MinSpeed) / 110, 0, 1)
+	if VoxelBreak.punch(part, at, normal, strength, velocity) then
+		Ragdoll.holdCourse(character, velocity * (if glass then V.GlassKeep else V.PunchKeep), V.HoldSeconds)
+		FxRemote:FireAllClients("Breakthrough", character, at, normal, velocity, strength)
+		if speed >= Config.Gore.BloodMinSpeed then
+			-- Just a mist of blood: the hole leaves nothing to splat on, and no extra debris.
+			FxRemote:FireAllClients("Slam", character, at, normal, speed, velocity, true)
+		end
+	end
+end
+
 function GroundFx.start()
 	Ragdoll.Slam.Event:Connect(onSlam)
+	Ragdoll.Approach.Event:Connect(onApproach)
 end
 
 return GroundFx
