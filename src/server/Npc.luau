@@ -75,15 +75,30 @@ function Npc.sit(rig: Model, humanoid: Humanoid, seat: Seat)
 	rig:PivotTo(seat.CFrame * CFrame.new(0, 3, 0))
 	rig.Parent = npcFolder()
 	seat:Sit(humanoid)
+	Npc.setSitting(humanoid, true)
+end
 
+-- Bots have no Animate script, so the sitting pose is a looped track: stop it when a bot stands up
+-- (the final-victory cutscene) and play it again when it sits back down.
+function Npc.setSitting(humanoid: Humanoid, sitting: boolean)
 	local animator = humanoid:FindFirstChildOfClass("Animator") or Instance.new("Animator")
 	animator.Parent = humanoid
-	local animation = Instance.new("Animation")
-	animation.AnimationId = SIT_ANIMATION
-	local track = animator:LoadAnimation(animation)
-	track.Looped = true
-	track.Priority = Enum.AnimationPriority.Core
-	track:Play(0)
+	for _, track in animator:GetPlayingAnimationTracks() do
+		if track.Animation and track.Animation.AnimationId == SIT_ANIMATION then
+			if sitting then
+				return
+			end
+			track:Stop(0.15)
+		end
+	end
+	if sitting then
+		local animation = Instance.new("Animation")
+		animation.AnimationId = SIT_ANIMATION
+		local track = animator:LoadAnimation(animation)
+		track.Looped = true
+		track.Priority = Enum.AnimationPriority.Core
+		track:Play(0)
+	end
 end
 
 return Npc

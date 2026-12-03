@@ -11,7 +11,8 @@
         "Choose": { "$className": "RemoteEvent" },
         "Match": { "$className": "RemoteEvent" },
         "Fx": { "$className": "RemoteEvent" },
-        "Aim": { "$className": "RemoteEvent" }
+        "Aim": { "$className": "RemoteEvent" },
+        "Dev": { "$className": "RemoteEvent" }
       }
     },
     "ServerScriptService": {

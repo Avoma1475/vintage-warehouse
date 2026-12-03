@@ -5,6 +5,7 @@
 --   Dance      rhythm score         higher wins (arrows scroll up; points per hit by timing)
 --   BeatDrop   reaction seconds     lower wins  (FALSE_START / NO_TAP are sentinels)
 --   Clap       clap count           higher wins
+--   PoisonChip hearts left          higher wins (turn-based; run by Server/PoisonChip, not a single submit)
 local Config = require(script.Parent.Config)
 local RPS = require(script.Parent.RPS)
 
@@ -54,6 +55,13 @@ Trends.List = {
 		Hint = "Mash to clap as fast as you can!",
 		Color = Color3.fromRGB(255, 196, 54),
 	},
+	{
+		Id = "PoisonChip",
+		Name = "Poison Chip",
+		Emoji = "☠️",
+		Hint = "Don't eat the poison!",
+		Color = Color3.fromRGB(124, 214, 72),
+	},
 } :: { Trend }
 
 local byId: { [string]: Trend } = {}
@@ -84,6 +92,16 @@ Trends.FALSE_START = 9
 Trends.NO_TAP = 5
 Trends.CLAP_SECONDS = 5
 Trends.CLAP_MAX_RATE = 16 -- claps per second a human can't beat; anything above is clamped
+-- Poison Chip (from the TikTok "Poison Chip Challenge"): each player has a 3x3 grid of chips. Both
+-- secretly poison chips on the OTHER player's grid, then take turns eating from their OWN grid.
+-- Eating a poisoned chip costs a heart; the first to run out of hearts loses.
+Trends.CHIP_GRID = 3
+Trends.CHIP_POISONS = 2
+Trends.CHIP_HEARTS = 2
+Trends.CHIP_HIDE_SECONDS = 10
+Trends.CHIP_TURN_SECONDS = 6
+Trends.CHIP_BOT_THINK = { Min = 0.8, Max = 1.8 }
+
 function Trends.get(id: string): Trend
 	return byId[id]
 end
@@ -141,6 +159,8 @@ function Trends.seconds(id: string, data: { [string]: any }): number
 		return (if last then last[1] else Trends.DANCE_LEAD_IN) + Trends.DANCE_TAIL
 	elseif id == "BeatDrop" then
 		return data.drop + Trends.DROP_WINDOW
+	elseif id == "PoisonChip" then
+		return Trends.CHIP_HIDE_SECONDS -- only the hide phase; the eating turns are timed one by one
 	end
 	return Trends.CLAP_SECONDS
 end
@@ -234,7 +254,7 @@ function Trends.resolve(id: string, a: any, b: any): number
 	if a == b then
 		return 0
 	end
-	local higherWins = id == "Clap" or id == "Dance"
+	local higherWins = id == "Clap" or id == "Dance" or id == "PoisonChip"
 	if (a > b) == higherWins then
 		return 1
 	end
@@ -256,6 +276,8 @@ function Trends.format(id: string, score: any): string
 			return "MISS"
 		end
 		return `{math.floor(score * 1000 + 0.5)}ms`
+	elseif id == "PoisonChip" then
+		return if score <= 0 then "☠️" else string.rep("❤️", score)
 	end
 	return `{score}👏`
 end

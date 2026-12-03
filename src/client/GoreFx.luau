@@ -181,6 +181,27 @@ end
 ------------------------------------------------------------------------------------------------
 local budget: { BasePart } = {}
 
+-- Tables, chairs, pans and signs: no blood, craters or trenches on or around them. They move (a
+-- chair smashes and rebuilds), so a mark left there would float in mid-air or poke through them.
+local furnitureParams = OverlapParams.new()
+furnitureParams.FilterType = Enum.RaycastFilterType.Include
+local function stations(): Instance?
+	local map = workspace:FindFirstChild("Map")
+	return map and map:FindFirstChild("Stations")
+end
+local function nearFurniture(at: Vector3, radius: number): boolean
+	local found = stations()
+	if not found then
+		return false
+	end
+	furnitureParams.FilterDescendantsInstances = { found }
+	return #workspace:GetPartBoundsInRadius(at, radius, furnitureParams) > 0
+end
+local function isFurniture(part: Instance): boolean
+	local found = stations()
+	return found ~= nil and part:IsDescendantOf(found)
+end
+
 local function fadeAway(part: BasePart, after: number, shrink: boolean?)
 	task.delay(after, function()
 		if not part.Parent then
@@ -401,6 +422,9 @@ local addDrop -- defined with the droplet simulation below
 local function splat(surface: Surface, size: number, glance: number?, slide: Vector3?)
 	local profile = BLOOD_ON[surface.Kind]
 	local at, n = surface.Position, surface.Normal
+	if nearFurniture(at, size * 0.7) then
+		return
+	end
 	size *= profile.Size
 	local scale = fitEllipse(at, n, tangent(n), size / 2, size / 2, 0.35)
 	if not scale then
@@ -458,6 +482,9 @@ local function spatter(surface: Surface, k: number, slide: Vector3)
 	local profile = BLOOD_ON[surface.Kind]
 	if profile.Size < 0.6 then
 		return -- leaves and fabric soak it up instead
+	end
+	if nearFurniture(at, 1.5 + 2 * k) then
+		return
 	end
 	local plane1 = tangent(n)
 	local plane2 = n:Cross(plane1)
@@ -554,7 +581,7 @@ RunService.Heartbeat:Connect(function(dt)
 		local step = (d.Vel + vel) * 0.5 * dt
 		local hit = workspace:Raycast(d.Pos, step, rayParams)
 		if hit or d.Life <= 0 or not d.Part.Parent then
-			if hit then
+			if hit and not isFurniture(hit.Instance) then
 				local surface = fromHit(hit)
 				local speed = vel.Magnitude
 				local glance = if speed > 1 then 1 - math.abs(vel.Unit:Dot(hit.Normal)) else 0
@@ -706,7 +733,7 @@ local function bodyPrint(
 			Transparency = transparency,
 			Size = Vector3.new(0.06, radius * 2, radius * 2),
 			CFrame = flat(at + impact.Axis * (major - radius) * t + n * lift, n, 0),
-		}, GORE.GougeSeconds + math.random() * 5, surface.Part)
+		}, GORE.GougeSeconds + math.random() * 3, surface.Part)
 	end
 end
 
@@ -827,7 +854,7 @@ local function crater(surface: Surface, impact: Impact)
 	local fitted: Surface = table.clone(surface)
 	fitted.Position = at
 	local major = radius * impact.Elongation
-	local life = GORE.GougeSeconds + math.random() * 5
+	local life = GORE.GougeSeconds + math.random() * 3
 	plough(edgeParts, at, major * 1.3)
 	plough(flapParts, at, major * 1.2)
 	table.insert(circles, { Center = at, Radius = major * 1.3, Expires = os.clock() + life })
@@ -850,6 +877,12 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 	local n = surface.Normal
 	local along = impact.Travel or impact.Axis
 	local hard = speed >= GORE.TearMinSpeed
+	if nearFurniture(surface.Position, (1.2 + 2.3 * k) * 1.4) then
+		-- Landed by a table or chair: the dirt still flies, but no mark is left under the furniture.
+		debris(surface, along, math.floor(5 + 7 * k), k)
+		burst(surface.Position + n * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
+		return
+	end
 	if surface.Kind == "Soil" then
 		if not (hard and not isWall(n) and crater(surface, impact)) then
 			-- Lighter landings (or no room for a crater) just scuff the dirt.
@@ -938,11 +971,14 @@ local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number)
 	for i = 1, pieces do
 		local guess = a + dir * (step * (i - 0.5))
 		local hit = workspace:Raycast(guess + Vector3.new(0, 1.5, 0), Vector3.new(0, -3, 0), rayParams)
-		if not hit or isWall(hit.Normal) then
+		if not hit or isWall(hit.Normal) or isFurniture(hit.Instance) then
 			continue
 		end
 		local surface = fromHit(hit)
 		local center, n = surface.Position, surface.Normal
+		if nearFurniture(center, width / 2 + 0.5) then
+			continue -- the trench stops short of tables and chairs
+		end
 		local frame = onSurface(center + n * 0.04, n, dir)
 		local right = frame.RightVector
 		-- Narrow the line where the ground runs out at the sides.
@@ -959,7 +995,7 @@ local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number)
 		if surface.Kind == "Soil" then
 			plough(flapParts, center, w / 2 + 0.4)
 			plough(edgeParts, center, w / 2 - 0.1)
-			local life = GORE.GougeSeconds + math.random() * 5
+			local life = GORE.GougeSeconds + math.random() * 3
 			if not inCrater(center) then
 				make({
 					Material = Enum.Material.Ground,

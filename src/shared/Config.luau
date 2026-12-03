@@ -17,6 +17,13 @@ Config.Dev = {
 	NoBotsWithPlayers = true,
 	-- Seat the first two players across from each other at this station when they spawn.
 	AutoSeatStation = "Station1", -- set to nil to walk up and sit yourself
+	-- Always land the roulette on this trend id (e.g. "PoisonChip") for testing; nil = random.
+	-- The in-game dev panel (bottom left) can do this too, without a rebuild.
+	ForceTrend = nil :: string?,
+	-- Who gets the dev panel in a live server (Studio playtests always do): these user ids, plus the
+	-- game's owner, or for a group-owned game, members at this rank or higher.
+	Admins = {} :: { number },
+	GroupRank = 254,
 }
 
 -- Round timing (seconds). One beat each for "Rock", "Paper", "Scissors" and "SHOOT!".
@@ -77,8 +84,8 @@ Config.Gore = {
 	SkidMinSpeed = 30, -- horizontal speed a sliding body needs to keep carving the trench
 	SkidMaxSeconds = 0.9, -- the trench stops carving after this long
 	Droplets = { Min = 12, Max = 46 }, -- blood droplets per slam (light -> hardest)
-	SplatSeconds = 15,
-	GougeSeconds = 20,
+	SplatSeconds = 15, -- blood fades after this long
+	GougeSeconds = 20, -- craters and trenches fade after this long
 	MaxParts = 900,
 }
 -- Voxel destruction where a body slams into a wall (house, hedges, any plain block in the map).
@@ -106,11 +113,33 @@ Config.Voxel = {
 	HoldSeconds = 0.5, -- after smashing through, the body is held on course this long (rubble can't deflect it)
 	RubbleDensity = 0.1, -- smashed chunks are this light, so the body shoves them aside
 }
+-- Final-victory cutscene on the match-winning round (no aim or skill check). The sting plays in full:
+-- the winner laughs in the chair, slams the table, snatches the pan off it, (cut to the scared loser)
+-- then struts up to the loser; the swing lands as the sound ends and is always a MAX launch.
+-- Seconds is used only if the sound's length can't be read. Beats are fractions of that length.
+Config.FinalVictory = {
+	SoundId = "rbxassetid://139346455723015",
+	Seconds = 5,
+	Beats = { Laugh = 0.2, Slam = 0.07, Grab = 0.07, Loser = 0.14, Walk = 0.33 },
+	StrutStuds = 9, -- how far the strut covers on camera
+	StrutStepsPerSecond = 3.2, -- footsteps per second (higher = brisker)
+}
 -- HARD hits knock the loser backwards out of the chair (studs/s).
 Config.KnockSpeed = { Out = 38, Up = 27 }
 -- Ragdolling hits smash the loser's chair; pieces fly back at about this speed (studs/s).
 -- The chair rebuilds itself before the loser is put back in it.
 Config.ChairBreak = { Hard = 22, Launch = 38 }
+-- A flying ragdoll that crashes into someone else (or their chair) knocks them down too: they go
+-- limp, their chair breaks, and after Seconds they're put back where they were (in the chair, or on
+-- the spot they were standing). Push = share of the flyer's speed passed on, plus a little lift.
+Config.Collateral = {
+	MinSpeed = 22, -- studs/s the flying body needs to knock someone over
+	Reach = 2.2, -- studs around the flyer's torso and head that count as contact
+	Push = 0.55,
+	Lift = 14,
+	ChairBreak = 20,
+	Seconds = 3,
+}
 
 Config.Choices = { "Rock", "Paper", "Scissors" }
 Config.Icons = {
