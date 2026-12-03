@@ -4,6 +4,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Craters = require(script.Parent.Craters)
 local Ragdoll = require(script.Parent.Ragdoll)
 local VoxelBreak = require(script.Parent.VoxelBreak)
 
@@ -33,6 +34,10 @@ local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: num
 	end
 	if speed >= Config.Gore.BloodMinSpeed then
 		FxRemote:FireAllClients("Slam", character, at, normal, speed, velocity)
+	end
+	if not wall and normal.Y > 0 then
+		-- After the clients hear about the slam (they draw the crater from the impact velocity).
+		Craters.slam(character, at, speed, velocity)
 	end
 end
 

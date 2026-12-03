@@ -154,6 +154,33 @@ function Ragdoll.releaseCourse(character: Model)
 	end
 end
 
+-- Relaunch a limp body mid-flight: every part moves at `velocity` plus the tumble `spin` (rad/s)
+-- around the body's centre of mass, so it turns over as one figure. Used when it bursts out of a
+-- crater or kicks off a crater's rim.
+function Ragdoll.kick(character: Model, velocity: Vector3, spin: Vector3)
+	if not saved[character] then
+		return
+	end
+	local parts = {}
+	local mass, weighted = 0, Vector3.zero
+	for _, part in character:GetChildren() do
+		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+			table.insert(parts, part)
+			local m = part:GetMass()
+			mass += m
+			weighted += part.Position * m
+		end
+	end
+	if mass <= 0 then
+		return
+	end
+	local center = weighted / mass
+	for _, part in parts do
+		part.AssemblyLinearVelocity = velocity + spin:Cross(part.Position - center)
+		part.AssemblyAngularVelocity = spin
+	end
+end
+
 -- Every body that's limp right now.
 function Ragdoll.active(): { Model }
 	local list = {}

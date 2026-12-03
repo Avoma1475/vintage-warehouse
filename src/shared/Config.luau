@@ -88,6 +88,18 @@ Config.Gore = {
 	GougeSeconds = 20, -- craters and trenches fade after this long
 	MaxParts = 900,
 }
+-- Bodies react to the craters they dig (server Craters). Forward speed is always kept in full; these
+-- only set the lift and tumble.
+Config.Craters = {
+	Bounce = 0.3, -- share of the landing speed that blows the body back up out of a new crater
+	MinUp = 14, -- studs/s up, at least (rim kicks use half)
+	MaxUp = 42,
+	Tumble = 7, -- rad/s forward roll when it bursts out
+	HoldSeconds = 0.15, -- held on the blow-out line this long so dragging limbs can't slow it
+	RimLift = 0.35, -- share of a sliding body's forward speed turned into lift off a crater's rim
+	RimMinSpeed = 14, -- studs/s sliding speed needed to kick off a rim
+	RimHeight = 3.5, -- studs above/below the crater a torso can be and still count as in it
+}
 -- Voxel destruction where a body slams into a wall (house, hedges, any plain block in the map).
 -- Size = voxel cube size; Radius/Depth (studs) scale from a light slam to the hardest one.
 Config.Voxel = {
