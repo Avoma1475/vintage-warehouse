@@ -68,6 +68,27 @@ local AIR_FRICTION = 0.5 -- while flying back from a launch: loose, so the limbs
 local WHIP_AMOUNT = 0.6
 -- Limb flail while flying: rad/s per second of random-phase swing added to arms, legs and head.
 local FLAIL = 60
+-- Wind. Roblox has no air drag, and in free fall gravity pulls every part the same, so a flying ragdoll
+-- keeps whatever pose it left the chair in, like a statue. So each limb is pushed back against the
+-- body's flight (studs/s per second, per stud/s of the body's speed; light extremities the most) and
+-- the torso forward by the same momentum: the limbs trail and flap, and the body's path is unchanged.
+local WIND: { [string]: number } = {
+	LeftHand = 0.9,
+	RightHand = 0.9,
+	LeftFoot = 0.8,
+	RightFoot = 0.8,
+	LeftLowerArm = 0.7,
+	RightLowerArm = 0.7,
+	LeftLowerLeg = 0.6,
+	RightLowerLeg = 0.6,
+	LeftUpperArm = 0.45,
+	RightUpperArm = 0.45,
+	LeftUpperLeg = 0.35,
+	RightUpperLeg = 0.35,
+	Head = 0.25,
+}
+local WIND_MIN = 20 -- studs/s: slower than this, no wind
+local WIND_MAX = 220 -- studs/s per second: cap, so a MAX launch doesn't tear the limbs taut
 local WHIP: { [string]: number } = {
 	Head = 1.25,
 	UpperTorso = 1.12,
@@ -372,6 +393,12 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 	slamParams.FilterType = Enum.RaycastFilterType.Exclude
 	slamParams.FilterDescendantsInstances = { character }
 	slamParams.CollisionGroup = Ragdoll.GROUP
+	local windParts = {}
+	for _, part in character:GetChildren() do
+		if part:IsA("BasePart") and WIND[part.Name] then
+			table.insert(windParts, part)
+		end
+	end
 	local previous = torso.AssemblyLinearVelocity
 	local lastSlam = 0
 	local lastApproach = 0
@@ -415,6 +442,20 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 				nudge(motion, (hold.Velocity - motion.Velocity) * grip)
 				now = torso.AssemblyLinearVelocity
 			end
+		end
+		-- Wind (see WIND): limbs trail behind the flight, the torso takes the opposite push.
+		local motion = motionOf(character)
+		local flight = motion and motion.Velocity.Magnitude or 0
+		if motion and flight > WIND_MIN and torso.AssemblyMass > 0 then
+			local back = -motion.Velocity / flight
+			local momentum = Vector3.zero
+			for _, part in windParts do
+				local dv = back * math.min(WIND[part.Name] * flight, WIND_MAX) * dt
+				part.AssemblyLinearVelocity += dv
+				momentum += dv * part.AssemblyMass
+			end
+			torso.AssemblyLinearVelocity -= momentum / torso.AssemblyMass
+			now = torso.AssemblyLinearVelocity
 		end
 		previous = now
 	end)
