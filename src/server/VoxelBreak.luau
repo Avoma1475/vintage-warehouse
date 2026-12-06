@@ -19,6 +19,7 @@ type Record = {
 	Parent: Instance,
 	Pieces: { [BasePart]: boolean },
 	Token: number,
+	Glued: boolean, -- nothing was found holding the original block up: never drop its pieces
 }
 local records: { [BasePart]: Record } = {} -- original part -> record
 local pieceOf: { [BasePart]: Record } = {} -- split piece -> its wall's record
@@ -61,6 +62,156 @@ local function restoreLater(record: Record)
 		original.Parent = record.Parent
 		TweenService:Create(original, TweenInfo.new(0.6, Enum.EasingStyle.Quad), { Transparency = solid }):Play()
 	end)
+end
+
+-- Rubble lies where it fell for a while, then sinks into the ground and goes. It waits until it has
+-- actually come to rest, so nothing is ever frozen in mid-air.
+local function settleLater(piece: BasePart, after: number)
+	task.delay(after, function()
+		local waited = 0
+		while piece.Parent and piece.AssemblyLinearVelocity.Magnitude > 1.5 and waited < 8 do
+			task.wait(0.25)
+			waited += 0.25
+		end
+		if not piece.Parent then
+			return
+		end
+		piece.Anchored = true
+		piece.CanCollide = false
+		local tween = TweenService:Create(
+			piece,
+			TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+			{ CFrame = piece.CFrame - Vector3.new(0, piece.Size.Magnitude, 0), Transparency = 1 }
+		)
+		tween.Completed:Connect(function()
+			piece:Destroy()
+		end)
+		tween:Play()
+	end)
+	Debris:AddItem(piece, after + 12) -- safety net
+end
+
+-- Is the box (`cf`, `size`) touching something solid and fixed (an anchored map part or terrain), not
+-- counting `exclude`? Probes a short way out along `out` too, for terrain.
+local function heldAt(cf: CFrame, size: Vector3, out: Vector3, exclude: { Instance }): boolean
+	local params = OverlapParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = exclude
+	for _, other in workspace:GetPartBoundsInBox(cf, size, params) do
+		if other.Anchored and other.CanCollide then
+			return true
+		end
+	end
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = exclude
+	local hit = workspace:Raycast(cf.Position - out * 0.3, out * 0.9, rayParams)
+	return hit ~= nil and (hit.Instance == workspace.Terrain or (hit.Instance :: BasePart).Anchored)
+end
+
+local AXES = { Vector3.xAxis, Vector3.yAxis, Vector3.zAxis }
+
+-- Was the original block held up by anything at all (checked once, while it's still in place)?
+local function supported(original: BasePart): boolean
+	local cf, half = original.CFrame, original.Size / 2
+	for _, axis in AXES do
+		for _, sign in { 1, -1 } do
+			local depth = half:Dot(axis)
+			local size = (original.Size - axis * original.Size:Dot(axis)) - Vector3.one * 0.2 + axis * 0.5
+			size = Vector3.new(math.max(size.X, 0.1), math.max(size.Y, 0.1), math.max(size.Z, 0.1))
+			local out = cf:VectorToWorldSpace(axis * sign)
+			if heldAt(cf * CFrame.new(axis * sign * (depth + 0.2)), size, out, { original }) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- After a hit: every piece of the wall that's no longer connected (face to face, through other pieces)
+-- to something holding it up falls as rubble, so no chunk of wall is left hanging in the air. A piece
+-- is held where its face lies on the original block's outside and something solid is right there.
+local function dropLoose(rec: Record)
+	if rec.Glued then
+		return
+	end
+	local frame, half = rec.Original.CFrame, rec.Original.Size / 2
+	local list, boxes, exclude = {}, {}, { rec.Original }
+	for piece in rec.Pieces do
+		if piece.Parent and piece.Anchored then
+			local c = frame:PointToObjectSpace(piece.Position)
+			table.insert(list, piece)
+			table.insert(boxes, { c - piece.Size / 2, c + piece.Size / 2 })
+			table.insert(exclude, piece)
+		end
+	end
+	local n = #list
+	if n == 0 then
+		return
+	end
+	local EPS = 0.02
+	local held, queue = {}, {}
+	for i = 1, n do
+		local lo, hi = boxes[i][1], boxes[i][2]
+		for _, axis in AXES do
+			for _, sign in { 1, -1 } do
+				local face = if sign > 0 then hi:Dot(axis) else lo:Dot(axis)
+				if not held[i] and math.abs(face - sign * half:Dot(axis)) < EPS then
+					local size = (hi - lo) - axis * (hi - lo):Dot(axis) - Vector3.one * 0.1 + axis * 0.5
+					size = Vector3.new(math.max(size.X, 0.05), math.max(size.Y, 0.05), math.max(size.Z, 0.05))
+					local center = (lo + hi) / 2
+					center += axis * (face + sign * 0.2 - center:Dot(axis))
+					local out = frame:VectorToWorldSpace(axis * sign)
+					if heldAt(frame * CFrame.new(center), size, out, exclude) then
+						held[i] = true
+						table.insert(queue, i)
+					end
+				end
+			end
+		end
+	end
+	-- Spread the support through face contact (touching over an area, not just an edge).
+	local function touching(a: number, b: number): boolean
+		local la, ha, lb, hb = boxes[a][1], boxes[a][2], boxes[b][1], boxes[b][2]
+		local overlaps = 0
+		for _, axis in AXES do
+			local gap = math.max(la:Dot(axis), lb:Dot(axis)) - math.min(ha:Dot(axis), hb:Dot(axis))
+			if gap > EPS then
+				return false
+			elseif gap < -EPS then
+				overlaps += 1
+			end
+		end
+		return overlaps >= 2
+	end
+	local head = 1
+	while head <= #queue do
+		local i = queue[head]
+		head += 1
+		for j = 1, n do
+			if not held[j] and touching(i, j) then
+				held[j] = true
+				table.insert(queue, j)
+			end
+		end
+	end
+	local V = Config.Voxel
+	for i = 1, n do
+		if not held[i] then
+			local piece = list[i]
+			rec.Pieces[piece] = nil
+			pieceOf[piece] = nil
+			piece.Anchored = false
+			piece.CanCollide = true
+			piece.CollisionGroup = Ragdoll.RUBBLE_GROUP
+			piece.CustomPhysicalProperties = PhysicalProperties.new(V.RubbleDensity * 4, 0.5, 0.1)
+			piece.Parent = workspace
+			if piece:CanSetNetworkOwnership() then
+				piece:SetNetworkOwner(nil)
+			end
+			settleLater(piece, V.RubbleSeconds + math.random() * 3)
+		end
+	end
 end
 
 -- A copy of `source` covering the local-space box [lo, hi] (or nil if the box is empty).
@@ -147,7 +298,13 @@ function VoxelBreak.hit(
 	local source = part :: BasePart
 	local record = pieceOf[source]
 	if not record then
-		record = { Original = source, Parent = source.Parent :: Instance, Pieces = {}, Token = 0 }
+		record = {
+			Original = source,
+			Parent = source.Parent :: Instance,
+			Pieces = {},
+			Token = 0,
+			Glued = not supported(source),
+		}
 		records[source] = record
 	end
 	local rec = record :: Record
@@ -343,22 +500,7 @@ function VoxelBreak.hit(
 					) * 20
 					-- Lies in a pile under the hole for a while, then settles down into the ground and goes
 					-- (sinking reads as rubble settling; shrinking in mid-air didn't make sense).
-					task.delay(V.RubbleSeconds + math.random() * 3, function()
-						if chunk.Parent then
-							chunk.Anchored = true
-							chunk.CanCollide = false
-							local tween = TweenService:Create(
-								chunk,
-								TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-								{ CFrame = chunk.CFrame - Vector3.new(0, chunk.Size.Magnitude, 0), Transparency = 1 }
-							)
-							tween.Completed:Connect(function()
-								chunk:Destroy()
-							end)
-							tween:Play()
-						end
-					end)
-					Debris:AddItem(chunk, V.RubbleSeconds + 6) -- safety net
+					settleLater(chunk, V.RubbleSeconds + math.random() * 3)
 				end
 				z = z2
 			end
@@ -376,12 +518,27 @@ function VoxelBreak.hit(
 		source:Destroy()
 	end
 	restoreLater(rec)
+	dropLoose(rec)
 	return true
 end
 
 -- Should a hit at `normal` also break this other block (a pier, a beam, a ledge standing proud of the
 -- wall)? It must be thin along the hit direction and face it, but unlike the wall itself it may be a
 -- long bar: only floors and ceilings (wide flat slabs) are spared, so bodies don't drop through storeys.
+-- A floor or ceiling: its thinnest side is vertical and it is wide in both directions. Never broken
+-- (bodies would drop through storeys).
+local function isFloor(part: BasePart): boolean
+	local size = part.Size
+	local smallest = math.min(size.X, size.Y, size.Z)
+	local middle = size.X + size.Y + size.Z - smallest - math.max(size.X, size.Y, size.Z)
+	local up = part.CFrame:VectorToObjectSpace(Vector3.yAxis)
+	local thinAxisUp = if smallest == size.X
+		then math.abs(up.X)
+		elseif smallest == size.Y then math.abs(up.Y)
+		else math.abs(up.Z)
+	return thinAxisUp > 0.8 and middle > 4
+end
+
 local function alsoBreaks(part: BasePart, normal: Vector3): boolean
 	local n = part.CFrame:VectorToObjectSpace(normal)
 	local size = part.Size
@@ -390,18 +547,7 @@ local function alsoBreaks(part: BasePart, normal: Vector3): boolean
 		return false
 	end
 	local thickness = if ax >= ay and ax >= az then size.X elseif ay >= az then size.Y else size.Z
-	if thickness > 3 then
-		return false
-	end
-	-- A floor/ceiling: its thinnest side is vertical and it is wide in both directions.
-	local smallest = math.min(size.X, size.Y, size.Z)
-	local middle = size.X + size.Y + size.Z - smallest - math.max(size.X, size.Y, size.Z)
-	local up = part.CFrame:VectorToObjectSpace(Vector3.yAxis)
-	local thinAxisUp = if smallest == size.X
-		then math.abs(up.X)
-		elseif smallest == size.Y then math.abs(up.Y)
-		else math.abs(up.Z)
-	return not (thinAxisUp > 0.8 and middle > 4)
+	return thickness <= 3 and not isFloor(part)
 end
 
 -- A smaller hit that isn't strong enough to punch through still chews the thin things around it
@@ -458,10 +604,10 @@ function VoxelBreak.punch(
 	local params = OverlapParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
 	params.FilterDescendantsInstances = { map }
-	local function smash(part: Instance): boolean
+	local function smash(part: Instance, p: Vector3, n: Vector3): boolean
 		local kind = VoxelBreak.kindOf(part)
 		local color = if part:IsA("BasePart") then part.Color else nil
-		if VoxelBreak.hit(part, at, normal, strength, velocity, true, body) then
+		if VoxelBreak.hit(part, p, n, strength, velocity, true, body) then
 			if color and not mix[kind] then
 				mix[kind] = color
 			end
@@ -469,17 +615,66 @@ function VoxelBreak.punch(
 		end
 		return false
 	end
-	local broke = smash(first)
+	-- Everything to break is picked before anything breaks (fresh pieces mustn't be picked up again).
+	type Target = { Part: BasePart, At: Vector3, Normal: Vector3 }
+	local targets: { Target } = {}
+	local picked: { [BasePart]: boolean } = { [first :: BasePart] = true }
+	-- Wall pieces round the hole, lined up with the wall that was hit.
 	for _, part in workspace:GetPartBoundsInRadius(at, reach, params) do
-		if part ~= first and part:IsA("Part") and breakable(part) and alsoBreaks(part, normal) then
-			broke = smash(part) or broke
+		if not picked[part] and part:IsA("Part") and breakable(part) and alsoBreaks(part, normal) then
+			picked[part] = true
+			table.insert(targets, { Part = part, At = at, Normal = normal })
+		end
+	end
+	-- Anything else in the body's way (the other wall at a corner, stacked blocks, a post): it goes
+	-- through those too instead of being stopped dead. Each is holed from the face the body meets.
+	local dir = if velocity and velocity.Magnitude > 1 then velocity.Unit else -normal
+	local width = (V.PunchRadius + V.PunchGrow * strength) * 1.6
+	local length = width + 6
+	local path = CFrame.lookAt(at + dir * (length / 2 - 1), at + dir * length)
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Include
+	for _, part in workspace:GetPartBoundsInBox(path, Vector3.new(width, width, length), params) do
+		if not picked[part] and part:IsA("Part") and breakable(part) and not isFloor(part) then
+			picked[part] = true
+			rayParams.FilterDescendantsInstances = { part }
+			local ray = workspace:Raycast(at - dir * 2, dir * (length + 2), rayParams)
+			local p, n
+			if ray then
+				p, n = ray.Position, ray.Normal
+			else
+				-- Off to one side of the line: the nearest point of it, and its face turned toward the body.
+				local localAt = part.CFrame:PointToObjectSpace(at + dir * (part.Position - at):Dot(dir))
+				local half = part.Size / 2
+				p = part.CFrame:PointToWorldSpace(
+					Vector3.new(
+						math.clamp(localAt.X, -half.X, half.X),
+						math.clamp(localAt.Y, -half.Y, half.Y),
+						math.clamp(localAt.Z, -half.Z, half.Z)
+					)
+				)
+				local d = part.CFrame:VectorToObjectSpace(-dir)
+				local ax, ay, az = math.abs(d.X), math.abs(d.Y), math.abs(d.Z)
+				local axis = if ax >= ay and ax >= az
+					then Vector3.xAxis * math.sign(d.X)
+					elseif ay >= az then Vector3.yAxis * math.sign(d.Y)
+					else Vector3.zAxis * math.sign(d.Z)
+				n = part.CFrame:VectorToWorldSpace(axis)
+			end
+			table.insert(targets, { Part = part, At = p, Normal = n })
+		end
+	end
+	local broke = smash(first, at, normal)
+	for _, target in targets do
+		if target.Part.Parent then
+			broke = smash(target.Part, target.At, target.Normal) or broke
 		end
 	end
 	-- For a moment the broken edges don't collide with ragdolls, so the body sails through cleanly
 	-- instead of clipping a limb on the rim and bouncing off.
 	if broke then
 		local passed = {}
-		for _, piece in workspace:GetPartBoundsInRadius(at, reach, params) do
+		for _, piece in workspace:GetPartBoundsInRadius(at + dir * (length / 2), math.max(reach, length), params) do
 			if pieceOf[piece] and piece.CollisionGroup ~= Ragdoll.PASS_GROUP then
 				passed[piece] = piece.CollisionGroup
 				piece.CollisionGroup = Ragdoll.PASS_GROUP

@@ -207,7 +207,15 @@ local function fadeAway(part: BasePart, after: number, shrink: boolean?)
 		if not part.Parent then
 			return
 		end
-		-- Debris and rocks shrink away; flat marks fade out.
+		-- Debris and rocks shrink away; flat marks fade out. Parts riding on them (the grass cap on a
+		-- turf slab) vanish at once rather than hang in the air as the slab shrinks under them.
+		if shrink then
+			for _, child in part:GetChildren() do
+				if child:IsA("BasePart") then
+					TweenService:Create(child, TweenInfo.new(0.12), { Transparency = 1 }):Play()
+				end
+			end
+		end
 		local tween = if shrink
 			then TweenService:Create(
 				part,
@@ -308,7 +316,11 @@ local function debris(surface: Surface, along: Vector3, count: number, k: number
 	for _ = 1, count do
 		local size = 0.5 + math.random() * (0.8 + k)
 		local material, color, shape, transparency
-		if surface.Kind == "Soil" then
+		if surface.Kind == "Soil" and math.random() < 0.3 then
+			-- A torn tuft of grass blades.
+			material, color = Enum.Material.Grass, GRASS:Lerp(Color3.new(1, 1, 1), math.random() * 0.15)
+			shape = Vector3.new(0.08, 0.5 + math.random() * 0.5, 0.25 + math.random() * 0.2)
+		elseif surface.Kind == "Soil" then
 			local grassy = math.random() < 0.55
 			material = if grassy then Enum.Material.Grass else Enum.Material.Ground
 			color = if grassy then GRASS else DIRT
@@ -827,6 +839,11 @@ local function slab(surface: Surface, spot: Vector3, outward: Vector3, scale: nu
 	local final = onSurface(spot + n * (dims.Y * 0.2), n, outward)
 		* CFrame.Angles(0, (math.random() - 0.5) * 0.7, 0)
 		* CFrame.Angles(-lean, 0, (math.random() - 0.5) * 0.4)
+	local sod = surface.Kind == "Soil"
+	if sod then
+		-- Torn turf: a clod of brown earth with the grass still on top.
+		material, color = Enum.Material.Ground, DIRT:Lerp(MUD, math.random() * 0.6)
+	end
 	local rock = make({
 		Material = material,
 		Color = color,
@@ -834,6 +851,27 @@ local function slab(surface: Surface, spot: Vector3, outward: Vector3, scale: nu
 		CFrame = final,
 		CastShadow = true,
 	}, life, surface.Part, true)
+	if sod then
+		local capHeight = math.min(dims.Y * 0.3, 0.35)
+		local cap = Instance.new("Part")
+		cap.Anchored = false
+		cap.Massless = true
+		cap.CanCollide = false
+		cap.CanQuery = false
+		cap.CanTouch = false
+		cap.CastShadow = false
+		cap.Material = Enum.Material.Grass
+		cap.Color = GRASS:Lerp(BLACK, math.random() * 0.25)
+		cap.TopSurface = Enum.SurfaceType.Smooth
+		cap.BottomSurface = Enum.SurfaceType.Smooth
+		cap.Size = Vector3.new(dims.X + 0.06, capHeight, dims.Z + 0.06)
+		cap.CFrame = rock.CFrame * CFrame.new(0, dims.Y / 2 - capHeight / 2 + 0.03, 0)
+		local weld = Instance.new("WeldConstraint")
+		weld.Part0 = rock
+		weld.Part1 = cap
+		weld.Parent = cap
+		cap.Parent = rock
+	end
 	erupt(rock, final, dims.Y, 0.1 + math.random() * 0.06)
 	return rock
 end
@@ -894,6 +932,27 @@ local function crater(surface: Surface, impact: Impact)
 	table.insert(circles, { Center = at, Radius = major * 1.3, Expires = os.clock() + life })
 	bodyPrint(fitted, impact, radius * 1.3, DIRT, Enum.Material.Ground, 0.03, 0)
 	bodyPrint(fitted, impact, radius * 0.75, MUD, Enum.Material.Mud, 0.05, 0)
+	-- A dark, damp middle: reads as depth, the deepest point of the hole.
+	bodyPrint(fitted, impact, radius * 0.4, MUD:Lerp(BLACK, 0.45), Enum.Material.Mud, 0.07, 0)
+	-- Clods of earth and grass spilled across the crater and just past its rim.
+	local plane = n:Cross(impact.Axis)
+	for _ = 1, math.floor(6 + 8 * k) do
+		local angle = math.random() * math.pi * 2
+		local d = radius * (0.3 + math.random() * 1.3)
+		local spot = at + impact.Axis * math.cos(angle) * d * impact.Elongation + plane * math.sin(angle) * d
+		if supported(spot, at, n) then
+			local s = 0.25 + math.random() * (0.35 + 0.4 * k)
+			local grassy = d > radius and math.random() < 0.6
+			make({
+				Material = if grassy then Enum.Material.Grass else Enum.Material.Ground,
+				Color = if grassy then GRASS:Lerp(BLACK, math.random() * 0.2) else DIRT:Lerp(MUD, math.random()),
+				Size = Vector3.new(s, s * (0.5 + math.random() * 0.4), s * (0.7 + math.random() * 0.6)),
+				CFrame = onSurface(spot + n * (s * 0.2), n, impact.Axis)
+					* CFrame.Angles(math.random() * 0.6, math.random() * 6.28, math.random() * 0.6),
+				CastShadow = true,
+			}, life, surface.Part, true)
+		end
+	end
 
 	-- Slabs of turf and earth burst up around the rim; a big hit adds an inner ring.
 	rockRing(fitted, impact, radius * 1.35, math.floor(9 + 7 * k), 1 + 1.6 * k)

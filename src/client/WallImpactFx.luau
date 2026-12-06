@@ -449,6 +449,68 @@ task.spawn(function()
 	end
 end)
 
+-- Marks near a fresh break whose wall is gone (knocked out, or dropped as loose rubble) are removed at
+-- once, so no crack or chip is left hanging in the air over a hole.
+local supportParams = OverlapParams.new()
+supportParams.FilterType = Enum.RaycastFilterType.Include
+local function dropFloating(at: Vector3, radius: number)
+	local map = workspace:FindFirstChild("Map")
+	if not map then
+		return
+	end
+	supportParams.FilterDescendantsInstances = { map }
+	for i = #marks, 1, -1 do
+		local part = marks[i].Part
+		if not part.Parent then
+			table.remove(marks, i)
+		elseif (part.Position - at).Magnitude < radius then
+			local touching =
+				workspace:GetPartBoundsInBox(part.CFrame, part.Size + Vector3.new(0.3, 0.3, 0.3), supportParams)
+			local held = false
+			for _, other in touching do
+				if other.Anchored then
+					held = true
+					break
+				end
+			end
+			if not held then
+				table.remove(marks, i)
+				part:Destroy()
+			end
+		end
+	end
+end
+local function checkAround(at: Vector3)
+	-- Once now-ish and once after the server's pieces have surely arrived.
+	task.delay(0.2, dropFloating, at, 16)
+	task.delay(0.9, dropFloating, at, 16)
+end
+
+-- Settles a fallen piece away once it has actually come to rest (never frozen in mid-air).
+local function settleWhenResting(piece: BasePart, after: number)
+	task.delay(after, function()
+		local waited = 0
+		while piece.Parent and piece.AssemblyLinearVelocity.Magnitude > 1.5 and waited < 6 do
+			task.wait(0.25)
+			waited += 0.25
+		end
+		if not piece.Parent then
+			return
+		end
+		piece.Anchored = true
+		piece.CanCollide = false
+		local tween = TweenService:Create(
+			piece,
+			TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+			{ CFrame = piece.CFrame - Vector3.new(0, 0.6, 0), Transparency = 1 }
+		)
+		tween.Completed:Once(function()
+			piece:Destroy()
+		end)
+		tween:Play()
+	end)
+end
+
 -- A whole window pane shattering out of its frame (server "Shatter"): it breaks into flat triangular
 -- pieces across its whole face. Near the impact they're blasted along with the body; further out they
 -- mostly just drop out of the frame and fall, so a smash through a window looks like a window going,
@@ -498,22 +560,8 @@ local function shatter(
 		shard.AssemblyAngularVelocity = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
 			* (4 + 20 * near)
 		shard.Parent = folder
-		task.delay(4 + math.random() * 2.5, function()
-			if shard.Parent then
-				shard.Anchored = true
-				shard.CanCollide = false
-				local tween = TweenService:Create(
-					shard,
-					TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-					{ CFrame = shard.CFrame - Vector3.new(0, 0.6, 0), Transparency = 1 }
-				)
-				tween.Completed:Once(function()
-					shard:Destroy()
-				end)
-				tween:Play()
-			end
-		end)
-		Debris:AddItem(shard, 10)
+		settleWhenResting(shard, 4 + math.random() * 2.5)
+		Debris:AddItem(shard, 14)
 	end
 end
 
@@ -522,6 +570,9 @@ function WallImpactFx.start()
 		if kind == "Shatter" then
 			-- ("Shatter", paneCFrame, paneSize, colour, transparency, impact point, velocity, strength)
 			local pane, size, tint, alpha, point, push, k = character, at, material, strength, through, normal, velocity
+			if typeof(point) == "Vector3" then
+				checkAround(point)
+			end
 			if
 				typeof(pane) == "CFrame"
 				and typeof(size) == "Vector3"
@@ -545,6 +596,7 @@ function WallImpactFx.start()
 		if kind ~= "Break" or typeof(at) ~= "Vector3" or typeof(normal) ~= "Vector3" then
 			return
 		end
+		checkAround(at)
 		if material == "Foliage" or material == "Chair" or material == "Glass" then
 			return -- hedges and chairs don't crater; glass shatters whole instead (shatter above)
 		end
