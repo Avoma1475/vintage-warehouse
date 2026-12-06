@@ -9,6 +9,8 @@
 local PhysicsService = game:GetService("PhysicsService")
 local RunService = game:GetService("RunService")
 
+local DevTools = require(script.Parent.DevTools)
+
 local Ragdoll = {}
 
 Ragdoll.GROUP = "Ragdolled"
@@ -228,7 +230,7 @@ end
 
 -- Go limp. `velocity` launches the whole body; `spin` adds tumble (rad/s).
 function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
-	if saved[character] then
+	if saved[character] or DevTools.InfiniteHits then -- infinite-hits dev mode: nobody ever goes limp
 		return
 	end
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
