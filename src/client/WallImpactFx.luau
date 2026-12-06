@@ -1,0 +1,406 @@
+-- Comic-style impact craters on walls, after the "How to Think When You Draw" references
+-- (Impact Craters / Breaking Glass / Ways to Break Things). Driven by the server's "Break" event.
+--   Stone, brick, plaster, wood: a chipped, shadowed rim around the hole, a lighter ring where the
+--     surface layer spalled off (broken polygon outline), and jagged cracks radiating out that branch.
+--   Glass: the classic stages in one: radial cracks, joined by rings into a spider web.
+--   Smash-through ("shoot"): a narrow cone of thin angular shards streaking out the back, big pieces
+--     near the hole and fine ones flung furthest; they land and settle into a little pile.
+-- Marks are drawn only where the wall actually continues (raycast per piece) and last as long as the
+-- hole: each new hit nearby renews them, and they fade when the wall repairs itself.
+local Debris = game:GetService("Debris")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
+
+local WallImpactFx = {}
+
+local REACH = 220 -- studs from the camera
+local MAX_MARKS = 900
+local GLASS_LINE = Color3.fromRGB(240, 246, 250)
+local BLACK = Color3.new(0, 0, 0)
+local WHITE = Color3.new(1, 1, 1)
+
+local folder = Instance.new("Folder")
+folder.Name = "WallImpactFx"
+folder.Parent = workspace
+
+type Mark = { Part: BasePart, At: Vector3, Expires: number }
+local marks: { Mark } = {}
+
+local wallParams = RaycastParams.new()
+wallParams.FilterType = Enum.RaycastFilterType.Include
+
+local function tangent(n: Vector3): Vector3
+	return if math.abs(n.Y) < 0.95 then n:Cross(Vector3.yAxis).Unit else n:Cross(Vector3.xAxis).Unit
+end
+
+-- The wall surface at `p` (facing `n`), or nil where the wall doesn't continue (the hole, an edge).
+local function onWall(p: Vector3, n: Vector3): RaycastResult?
+	local hit = workspace:Raycast(p + n * 1.2, -n * 2.4, wallParams)
+	if hit and hit.Normal:Dot(n) > 0.7 then
+		return hit
+	end
+	return nil
+end
+
+local function mark(props: { [string]: any }, at: Vector3, life: number, class: string?): BasePart
+	local part = Instance.new(class or "Part") :: BasePart
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Material = Enum.Material.SmoothPlastic
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	for k, v in props do
+		(part :: any)[k] = v
+	end
+	part.Parent = folder
+	table.insert(marks, { Part = part, At = at, Expires = os.clock() + life })
+	if #marks > MAX_MARKS then
+		local old = table.remove(marks, 1)
+		if old then
+			old.Part:Destroy()
+		end
+	end
+	return part
+end
+
+-- A thin flat line from a to b lying on the wall.
+local function line(
+	a: Vector3,
+	b: Vector3,
+	n: Vector3,
+	width: number,
+	color: Color3,
+	transparency: number,
+	at: Vector3,
+	life: number
+)
+	local length = (b - a).Magnitude
+	if length < 0.05 then
+		return
+	end
+	local mid = (a + b) / 2 + n * 0.03
+	mark({
+		Size = Vector3.new(width, 0.02, length + width * 0.5),
+		CFrame = CFrame.lookAt(mid, b + n * 0.03, n),
+		Color = color,
+		Transparency = transparency,
+	}, at, life)
+end
+
+-- One jagged crack walking outward from `from` along `dir`; returns its points (for glass rings).
+local function crack(
+	center: Vector3,
+	from: Vector3,
+	dir: Vector3,
+	n: Vector3,
+	length: number,
+	width: number,
+	color: Color3,
+	transparency: number,
+	life: number,
+	branches: boolean
+): { Vector3 }
+	local points = { from }
+	local plane1 = tangent(n)
+	local plane2 = n:Cross(plane1)
+	local a = from
+	local heading = dir
+	local travelled = 0
+	while travelled < length do
+		local seg = math.min(0.4 + math.random() * 0.45, length - travelled)
+		heading = (heading + (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * 0.55).Unit
+		heading = (heading - n * heading:Dot(n)).Unit
+		local guess = a + heading * seg
+		local hit = onWall(guess, n)
+		if not hit then
+			break
+		end
+		local b = hit.Position
+		local w = width * (1 - 0.7 * travelled / length) -- tapers to a hairline
+		line(a, b, n, w, color, transparency, center, life)
+		table.insert(points, b)
+		if branches and travelled > 0.6 and math.random() < 0.18 then
+			local side = if math.random() < 0.5 then plane1 else plane2
+			local fork = (heading + side * (math.random() < 0.5 and 0.7 or -0.7)).Unit
+			crack(center, b, fork, n, (length - travelled) * 0.5, w * 0.8, color, transparency, life, false)
+		end
+		a = b
+		travelled += seg
+	end
+	return points
+end
+
+-- The point along a crack where it first reaches `r` studs from the centre.
+local function reach(points: { Vector3 }, center: Vector3, r: number): Vector3?
+	for _, p in points do
+		if (p - center).Magnitude >= r then
+			return p
+		end
+	end
+	return nil
+end
+
+-- Broken polygon chips on the wall: the shadowed rim and the lighter spalled ring around it.
+local function chips(
+	center: Vector3,
+	n: Vector3,
+	r0: number,
+	r1: number,
+	count: number,
+	color: Color3,
+	material: Enum.Material,
+	lift: number,
+	chance: number,
+	life: number
+)
+	local plane1 = tangent(n)
+	local plane2 = n:Cross(plane1)
+	for i = 1, count do
+		if math.random() > chance then
+			continue
+		end
+		local angle = (i / count) * math.pi * 2 + (math.random() - 0.5) * 0.4
+		local out = plane1 * math.cos(angle) + plane2 * math.sin(angle)
+		local r = r0 + math.random() * (r1 - r0)
+		local hit = onWall(center + out * r, n)
+		if not hit then
+			continue
+		end
+		local along = (out + (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * 0.6).Unit
+		local size = (r1 - r0) * (0.6 + math.random() * 0.7) + 0.25
+		mark({
+			Size = Vector3.new(size * (0.8 + math.random() * 0.8), 0.04, size * (0.5 + math.random() * 0.5)),
+			CFrame = CFrame.lookAt(hit.Position + n * lift, hit.Position + n * lift + along, n),
+			Color = color,
+			Material = material,
+		}, center, life, if math.random() < 0.5 then "WedgePart" else "Part")
+	end
+end
+
+-- Thin angular shards streaking out the back of a smash-through, settling into a pile.
+local function shards(
+	at: Vector3,
+	dir: Vector3,
+	n: Vector3,
+	radius: number,
+	k: number,
+	glass: boolean,
+	color: Color3,
+	material: Enum.Material
+)
+	local plane1 = tangent(n)
+	local plane2 = n:Cross(plane1)
+	local count = math.floor((if glass then 22 else 12) + (if glass then 16 else 8) * k)
+	for i = 1, count do
+		local big = math.random() < 0.25
+		local s = if big then 0.6 + math.random() * 0.6 else 0.15 + math.random() * 0.35
+		local shard = Instance.new(if glass or math.random() < 0.7 then "WedgePart" else "CornerWedgePart") :: BasePart
+		shard.Size = if glass
+			then Vector3.new(0.04, s, s * (0.8 + math.random() * 1.2))
+			else Vector3.new(s * 0.5, s, s * 1.2)
+		local offset = (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * radius * 1.2
+		shard.CFrame = CFrame.new(at + offset + dir * 0.5)
+			* CFrame.Angles(math.random() * 6.28, math.random() * 6.28, math.random() * 6.28)
+		shard.Material = if glass then Enum.Material.Glass else material
+		shard.Color = if glass then color:Lerp(WHITE, 0.4) else color
+		shard.Transparency = if glass then 0.35 else 0
+		shard.Reflectance = if glass then 0.15 else 0
+		shard.CanQuery = false
+		shard.CanTouch = false
+		shard.CollisionGroup = "Rubble"
+		shard.CustomPhysicalProperties = PhysicalProperties.new(0.3, 0.7, 0.05)
+		-- "Shoot": a tight cone along the flight; small bits go fastest and furthest, big ones drop close.
+		local speed = (if big then 12 else 22) + math.random() * (if big then 10 else 26) * (0.6 + 0.4 * k)
+		local spread = (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * (if big then 10 else 7)
+		local back = i <= math.floor(count * 0.15) -- a few kick back out the front
+		shard.AssemblyLinearVelocity = (if back then n * speed * 0.4 else dir * speed)
+			+ spread
+			+ Vector3.yAxis * math.random() * 5
+		shard.AssemblyAngularVelocity = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 30
+		shard.Parent = folder
+		task.delay(3.5 + math.random() * 2, function()
+			if shard.Parent then
+				local tween = TweenService:Create(
+					shard,
+					TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+					{ Size = shard.Size * 0.05, Transparency = 1 }
+				)
+				tween.Completed:Once(function()
+					shard:Destroy()
+				end)
+				tween:Play()
+			end
+		end)
+		Debris:AddItem(shard, 8)
+	end
+end
+
+local function impact(
+	at: Vector3,
+	kind: string,
+	k: number,
+	through: boolean,
+	n: Vector3,
+	velocity: Vector3,
+	color: Color3
+)
+	local map = workspace:FindFirstChild("Map")
+	if not map then
+		return
+	end
+	wallParams.FilterDescendantsInstances = { map }
+	local V = Config.Voxel
+	local life = V.RestoreSeconds - 0.4
+	-- Renew the marks already around this spot: the wall's repair timer just restarted too.
+	local now = os.clock()
+	for _, m in marks do
+		if (m.At - at).Magnitude < 10 then
+			m.Expires = now + life
+		end
+	end
+	local glass = kind == "Glass"
+	local radius = if through then V.PunchRadius + V.PunchGrow * k else V.MinRadius + (V.MaxRadius - V.MinRadius) * k
+	if glass then
+		radius *= 1.25 -- glass profile breaks a wider hole
+	end
+	local edge = radius * (if through then 0.95 else 0.7)
+	-- What the wall looks like right next to the hole (for chip colours and material).
+	local plane1 = tangent(n)
+	local plane2 = n:Cross(plane1)
+	local sample = onWall(at + plane1 * (radius + 0.6), n) or onWall(at - plane1 * (radius + 0.6), n)
+	local material = if sample then sample.Material else Enum.Material.Concrete
+
+	-- Radial cracks.
+	local count = if glass then math.floor(10 + 4 * k) else math.floor((if through then 8 else 5) + 4 * k)
+	local lineColor = if glass then GLASS_LINE else color:Lerp(BLACK, 0.65)
+	local lineAlpha = if glass then 0.15 else 0.05
+	local width = if glass then 0.06 else 0.1 + 0.05 * k
+	local radials = {}
+	for i = 1, count do
+		local angle = (i / count) * math.pi * 2 + (math.random() - 0.5) * 0.5
+		local out = plane1 * math.cos(angle) + plane2 * math.sin(angle)
+		local start = onWall(at + out * edge, n)
+		if start then
+			local length = radius * (0.6 + math.random() * 0.9) + 1.5 + 3 * k
+			radials[i] = crack(at, start.Position, out, n, length, width, lineColor, lineAlpha, life, not glass)
+		end
+	end
+
+	if glass then
+		-- Rings joining neighbouring cracks into the spider web.
+		for ring = 1, 3 do
+			local r = edge + (radius * 0.45 + 0.6) * ring
+			for i = 1, count do
+				local a, b = radials[i], radials[i % count + 1]
+				if a and b and math.random() < 0.85 then
+					local p, q =
+						reach(a, at, r * (0.9 + math.random() * 0.2)), reach(b, at, r * (0.9 + math.random() * 0.2))
+					if p and q and onWall((p + q) / 2, n) then
+						line(p, q, n, width * 0.8, lineColor, lineAlpha, at, life)
+					end
+				end
+			end
+		end
+	else
+		-- Shadowed, chipped rim hugging the hole, then a lighter spalled ring with a broken outline.
+		chips(
+			at,
+			n,
+			edge * 0.95,
+			edge + 0.35 + 0.3 * k,
+			math.floor(12 + 6 * k),
+			color:Lerp(BLACK, 0.45),
+			material,
+			0.05,
+			0.9,
+			life
+		)
+		chips(
+			at,
+			n,
+			edge + 0.4,
+			edge + 1 + 0.8 * k,
+			math.floor(10 + 6 * k),
+			color:Lerp(WHITE, 0.12),
+			material,
+			0.04,
+			0.55,
+			life
+		)
+	end
+
+	if through then
+		local dir = if velocity.Magnitude > 1 then velocity.Unit else -n
+		shards(at, dir, n, radius * 0.6, k, glass, color, material)
+	end
+end
+
+-- One set per spot (a smash-through breaks several blocks, and approach + slam can both report it).
+local recent: { { At: Vector3, Time: number } } = {}
+local function fresh(at: Vector3): boolean
+	local now = os.clock()
+	for i = #recent, 1, -1 do
+		local r = recent[i]
+		if now - r.Time > 0.15 then
+			table.remove(recent, i)
+		elseif (r.At - at).Magnitude < 6 then
+			return false
+		end
+	end
+	table.insert(recent, { At = at, Time = now })
+	return true
+end
+
+-- Fade marks out as their wall repairs itself.
+task.spawn(function()
+	while true do
+		task.wait(0.5)
+		local now = os.clock()
+		for i = #marks, 1, -1 do
+			local m = marks[i]
+			if now >= m.Expires then
+				table.remove(marks, i)
+				local part = m.Part
+				local tween = TweenService:Create(part, TweenInfo.new(0.35), { Transparency = 1 })
+				tween.Completed:Once(function()
+					part:Destroy()
+				end)
+				tween:Play()
+			end
+		end
+	end
+end)
+
+function WallImpactFx.start()
+	Fx.OnClientEvent:Connect(
+		function(kind: string, _character, at, material, strength, through, normal, velocity, color)
+			if kind ~= "Break" or typeof(at) ~= "Vector3" or typeof(normal) ~= "Vector3" then
+				return
+			end
+			if material == "Foliage" or material == "Chair" then
+				return -- hedges and chairs don't crater
+			end
+			if (workspace.CurrentCamera.CFrame.Position - at).Magnitude > REACH or not fresh(at) then
+				return
+			end
+			impact(
+				at,
+				material,
+				if type(strength) == "number" then math.clamp(strength, 0, 1) else 0.5,
+				through == true,
+				normal.Unit,
+				if typeof(velocity) == "Vector3" then velocity else Vector3.zero,
+				if typeof(color) == "Color3" then color else Color3.fromRGB(180, 172, 162)
+			)
+		end
+	)
+end
+
+return WallImpactFx

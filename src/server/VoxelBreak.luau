@@ -76,13 +76,30 @@ end
 -- How each material breaks: voxel size, dent radius/depth multipliers, how much flies off, and the
 -- shape of the flying bits. Glass shatters right through into shards, wood splinters, hedges give
 -- deep leafy clumps, stone chips shallowly.
-type Profile = { Size: number, Radius: number, Depth: number, Debris: number, Bit: Vector3 }
+type Profile = { Size: number, Radius: number, Depth: number, Debris: number, Bit: Vector3, Shapes: { string } }
+-- Flying bits are angular (wedges, corner wedges, slabs), never neat cubes. A WedgePart's triangle
+-- lies across Y-Z, so a thin X makes a flat triangular sliver (glass) and a long Z a splinter (wood).
+local ANGULAR = { "WedgePart", "WedgePart", "CornerWedgePart", "Part" }
 local PROFILES: { [string]: Profile } = {
-	Glass = { Size = 0.5, Radius = 1.25, Depth = 99, Debris = 1.6, Bit = Vector3.new(1, 0.15, 1.2) },
-	Wood = { Size = 0.8, Radius = 1, Depth = 1, Debris = 1, Bit = Vector3.new(0.35, 0.3, 1.6) },
-	Foliage = { Size = 1.5, Radius = 1.3, Depth = 1.8, Debris = 0.5, Bit = Vector3.new(1, 1, 1) },
-	Stone = { Size = 1, Radius = 0.9, Depth = 0.8, Debris = 1, Bit = Vector3.new(1, 0.8, 0.9) },
-	Default = { Size = 1, Radius = 1, Depth = 1, Debris = 1, Bit = Vector3.new(1, 1, 1) },
+	Glass = {
+		Size = 0.5,
+		Radius = 1.25,
+		Depth = 99,
+		Debris = 0.8,
+		Bit = Vector3.new(0.15, 1, 1.2),
+		Shapes = { "WedgePart" },
+	},
+	Wood = {
+		Size = 0.8,
+		Radius = 1,
+		Depth = 1,
+		Debris = 1,
+		Bit = Vector3.new(0.35, 0.3, 1.6),
+		Shapes = { "WedgePart", "Part" },
+	},
+	Foliage = { Size = 1.5, Radius = 1.3, Depth = 1.8, Debris = 0.5, Bit = Vector3.new(1, 1, 1), Shapes = { "Part" } },
+	Stone = { Size = 1, Radius = 0.9, Depth = 0.8, Debris = 1, Bit = Vector3.new(1, 0.8, 0.9), Shapes = ANGULAR },
+	Default = { Size = 1, Radius = 1, Depth = 1, Debris = 1, Bit = Vector3.new(1, 1, 1), Shapes = ANGULAR },
 }
 local PROFILE_OF: { [Enum.Material]: string } = {
 	[Enum.Material.Glass] = "Glass",
@@ -211,10 +228,18 @@ function VoxelBreak.hit(
 					slab(source, frame, cLo, cHi, rec)
 				elseif flung < V.MaxDebris * profile.Debris then
 					flung += 1
-					local chunk = source:Clone()
-					chunk:ClearAllChildren()
+					local chunk = Instance.new(profile.Shapes[math.random(1, #profile.Shapes)]) :: BasePart
+					chunk.Material = source.Material
+					chunk.MaterialVariant = source.MaterialVariant
+					chunk.Color = source.Color
+					chunk.Transparency = source.Transparency
+					chunk.Reflectance = source.Reflectance
+					chunk.TopSurface = Enum.SurfaceType.Smooth
+					chunk.BottomSurface = Enum.SurfaceType.Smooth
 					chunk.Size = (cHi - cLo) * profile.Bit * (0.7 + math.random() * 0.4) -- varied, not identical cubes
-					chunk.CFrame = frame * CFrame.new(center)
+					chunk.CFrame = frame
+						* CFrame.new(center)
+						* CFrame.Angles(math.random() * 6.28, math.random() * 6.28, math.random() * 6.28)
 					chunk.Anchored = false
 					chunk.CanCollide = true
 					-- Light rubble that bodies plough through (they're held on course, so it can't slow them).

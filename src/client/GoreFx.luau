@@ -872,6 +872,8 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 	local n = surface.Normal
 	local along = impact.Travel or impact.Axis
 	local hard = speed >= GORE.TearMinSpeed
+	-- Walls that actually break get their crater drawn by WallImpactFx instead (no doubled cracks).
+	local walled = isWall(n) and speed >= Config.Voxel.MinSpeed
 	if nearFurniture(surface.Position, (1.2 + 2.3 * k) * 1.4) then
 		-- Landed by a table or chair: the dirt still flies, but no mark is left under the furniture.
 		debris(surface, along, math.floor(5 + 7 * k), k)
@@ -890,11 +892,15 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 		burst(surface.Position + n * 0.6, LEAF, math.floor(20 + 30 * k), 12 + 12 * k, 0.9)
 		debris(surface, along, math.floor(2 + 4 * k), k * 0.5)
 	elseif surface.Kind == "Glass" then
-		cracks(surface, impact, Color3.fromRGB(235, 240, 245), math.floor(8 + 8 * k), 1.5 + 2.5 * k)
+		if speed < Config.Voxel.GlassPunchSpeed then -- harder hits punch through (WallImpactFx)
+			cracks(surface, impact, Color3.fromRGB(235, 240, 245), math.floor(8 + 8 * k), 1.5 + 2.5 * k)
+		end
 		debris(surface, along, math.floor(4 + 6 * k), k)
 	elseif surface.Kind == "Wood" then
 		if hard then
-			cracks(surface, impact, surface.Color:Lerp(BLACK, 0.6), math.floor(5 + 5 * k), 1 + 2 * k)
+			if not walled then
+				cracks(surface, impact, surface.Color:Lerp(BLACK, 0.6), math.floor(5 + 5 * k), 1 + 2 * k)
+			end
 			if not isWall(n) then
 				rockRing(surface, impact, 1.2 + 1.6 * k, math.floor(6 + 5 * k), 0.6 + 0.9 * k)
 			end
@@ -909,7 +915,9 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 		)
 	elseif surface.Kind == "Stone" then
 		if hard then
-			cracks(surface, impact, surface.Color:Lerp(BLACK, 0.55), math.floor(6 + 6 * k), 1.2 + 2.4 * k)
+			if not walled then
+				cracks(surface, impact, surface.Color:Lerp(BLACK, 0.55), math.floor(6 + 6 * k), 1.2 + 2.4 * k)
+			end
 			if not isWall(n) then
 				rockRing(surface, impact, 1.4 + 2 * k, math.floor(7 + 6 * k), 0.8 + 1.2 * k)
 			end
