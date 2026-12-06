@@ -9,8 +9,6 @@
 local PhysicsService = game:GetService("PhysicsService")
 local RunService = game:GetService("RunService")
 
-local DevTools = require(script.Parent.DevTools)
-
 local Ragdoll = {}
 
 Ragdoll.GROUP = "Ragdolled"
@@ -62,13 +60,14 @@ local LIMITS: { [string]: { number } } = {
 	LeftAnkle = { 30, 10 },
 	RightAnkle = { 30, 10 },
 }
-local FRICTION = 1.5 -- low, so limbs swing freely in the air (the grippy limb physics handles the ground)
+local FRICTION = 4 -- joint friction on the ground: limbs flop with weight, not like spaghetti
+local AIR_FRICTION = 0.5 -- while flying back from a launch: loose, so the limbs swing and trail freely
 
 -- The pan hits the head, so the head leads and the extremities trail behind (a whip, not a plank).
 -- WHIP_AMOUNT scales how much of that spread is applied at launch (1 = all of it).
 local WHIP_AMOUNT = 0.6
 -- Limb flail while flying: rad/s per second of random-phase swing added to arms, legs and head.
-local FLAIL = 120
+local FLAIL = 60
 local WHIP: { [string]: number } = {
 	Head = 1.25,
 	UpperTorso = 1.12,
@@ -243,7 +242,7 @@ end
 
 -- Go limp. `velocity` launches the whole body; `spin` adds tumble (rad/s).
 function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
-	if saved[character] or DevTools.InfiniteHits then -- infinite-hits dev mode: nobody ever goes limp
+	if saved[character] then
 		return
 	end
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
@@ -489,10 +488,18 @@ function Ragdoll.flyFacing(character: Model, maxSeconds: number)
 			table.insert(flail, { Part = part, Phase = math.random() * 6.28 })
 		end
 	end
+	-- Loose joints for the flight; back to normal once it lands (or the ragdoll ends).
+	local function joints(friction: number)
+		for _, socket in state.Sockets do
+			(socket :: BallSocketConstraint).MaxFrictionTorque = friction
+		end
+	end
+	joints(AIR_FRICTION)
 	local started = os.clock()
 	local conn
 	local function release()
 		conn:Disconnect()
+		joints(FRICTION)
 		align.Responsiveness = 4 -- loosen its grip, then let go: the tumble carries on smoothly
 		task.delay(0.15, function()
 			align:Destroy()

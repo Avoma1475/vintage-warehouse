@@ -293,6 +293,15 @@ local function burst(at: Vector3, color: Color3, count: number, speed: number, s
 	emitter:Emit(count)
 end
 
+-- Dust from an impact, sized and counted by how hard it was (`k` 0-1): a light knock throws none.
+local function dusty(k: number, at: Vector3, color: Color3, count: number, speed: number, size: number)
+	local force = math.clamp((k - 0.12) / 0.45, 0, 1.3)
+	local n = math.floor(count * force)
+	if n >= 2 then
+		burst(at, color, n, speed * (0.6 + 0.4 * force), size * (0.6 + 0.5 * force))
+	end
+end
+
 -- Loose bits thrown from an impact (turf, chips, splinters, shards, leaves), biased along `along`.
 local function debris(surface: Surface, along: Vector3, count: number, k: number)
 	local n = surface.Normal
@@ -892,7 +901,7 @@ local function crater(surface: Surface, impact: Impact)
 		rockRing(fitted, impact, radius * 0.75, math.floor(5 + 4 * k), 0.6 + 0.8 * k)
 	end
 	debris(fitted, travel or impact.Axis, math.floor(5 + 7 * k), k)
-	burst(at + n * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
+	dusty(k, at + n * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
 	return true
 end
 
@@ -907,7 +916,7 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 	if nearFurniture(surface.Position, (1.2 + 2.3 * k) * 1.4) then
 		-- Landed by a table or chair: the dirt still flies, but no mark is left under the furniture.
 		debris(surface, along, math.floor(5 + 7 * k), k)
-		burst(surface.Position + n * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
+		dusty(k, surface.Position + n * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
 		return
 	end
 	if surface.Kind == "Soil" then
@@ -916,7 +925,7 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 			if fitEllipse(surface.Position, n, impact.Axis, 0.9 * impact.Elongation, 0.9, 0.5) then
 				bodyPrint(surface, impact, 0.7 + 0.5 * k, DIRT, Enum.Material.Ground, 0.03, 0.15)
 			end
-			burst(surface.Position + n * 0.4, DIRT, math.floor(8 + 14 * k), 8 + 10 * k, 0.8)
+			dusty(k, surface.Position + n * 0.4, DIRT, math.floor(8 + 14 * k), 8 + 10 * k, 0.8)
 		end
 	elseif surface.Kind == "Foliage" then
 		burst(surface.Position + n * 0.6, LEAF, math.floor(20 + 30 * k), 12 + 12 * k, 0.9)
@@ -936,7 +945,8 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 			end
 		end
 		debris(surface, along, math.floor(2 + 5 * k), k)
-		burst(
+		dusty(
+			k,
 			surface.Position + n * 0.4,
 			surface.Color:Lerp(Color3.new(1, 1, 1), 0.3),
 			math.floor(8 + 12 * k),
@@ -962,7 +972,8 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 			0.55
 		)
 		debris(surface, along, math.floor(2 + 6 * k), k)
-		burst(
+		dusty(
+			k,
 			surface.Position + n * 0.4,
 			surface.Color:Lerp(Color3.new(1, 1, 1), 0.4),
 			math.floor(14 + 20 * k),
@@ -980,7 +991,7 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 			0.025,
 			0.5
 		)
-		burst(surface.Position + n * 0.4, Color3.fromRGB(200, 196, 186), math.floor(10 + 16 * k), 8 + 10 * k, 0.8)
+		dusty(k, surface.Position + n * 0.4, Color3.fromRGB(200, 196, 186), math.floor(10 + 16 * k), 8 + 10 * k, 0.8)
 	end
 end
 
@@ -1239,7 +1250,7 @@ local function onSlam(
 	if solid then
 		impactMark(surface, impact, speed)
 	else
-		burst(at + normal * 0.5, surface.Color, math.floor(16 + 20 * k), 10 + 10 * k, 0.9)
+		dusty(k, at + normal * 0.5, surface.Color, math.floor(16 + 20 * k), 10 + 10 * k, 0.9)
 	end
 
 	-- A hard landing that keeps sliding drags a line behind the body.

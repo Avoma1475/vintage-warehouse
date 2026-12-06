@@ -88,17 +88,23 @@ Config.Gore = {
 	GougeSeconds = 20, -- craters and trenches fade after this long
 	MaxParts = 900,
 }
--- Bodies react to the craters they dig (server Craters). Forward speed is always kept in full; these
--- only set the lift and tumble.
+-- Bodies react to the craters they dig (server Craters). A small crater (K below BlowOutK; K is the
+-- crater size, (landing speed - Gore.BloodMinSpeed) / 130, about 0.28 for the smallest) keeps the body: it stops dead and lies in it.
+-- A big one blows it back out, keeping its forward speed; these set the lift and tumble.
 Config.Craters = {
-	Bounce = 0.3, -- share of the landing speed that blows the body back up out of a new crater
+	BlowOutK = 0.5, -- about 83 studs/s into the ground: below this the body stays in its crater
+	SmallKeep = 0.08, -- share of the slide a body keeps when it lands in a small crater
+	RimLip = 0.45, -- studs high: the invisible lip round a crater that stops a limp body skidding out
+	RimLipGrow = 0.5, -- extra lip height at the hardest landing
+	RimDelay = 0.5, -- seconds before the lip turns solid (the digging body is still in it)
+	SettlePull = 22, -- studs/s per second: how hard a slow body is drawn to the middle of the crater it lies in
+	Bounce = 0.3, -- share of the landing speed that blows the body back up out of a big crater
 	MinUp = 14, -- studs/s up, at least (rim kicks use half)
 	MaxUp = 42,
 	Tumble = 7, -- rad/s forward roll when it bursts out
 	HoldSeconds = 0.15, -- held on the blow-out line this long so dragging limbs can't slow it
 	RimLift = 0.35, -- share of a sliding body's forward speed turned into lift off a crater's rim
-	RimMinSpeed = 14, -- studs/s sliding speed needed to kick off a rim
-	SettlePull = 22, -- studs/s per second: how hard a slow body is drawn to the middle of the crater it lies in
+	RimMinSpeed = 25, -- studs/s: slower than this inside a crater, it settles; faster, it's kicked off the far rim
 	RimHeight = 3.5, -- studs above/below the crater a torso can be and still count as in it
 }
 -- Voxel destruction where a body slams into a wall (house, hedges, any plain block in the map).
@@ -106,9 +112,9 @@ Config.Craters = {
 Config.Voxel = {
 	MinSpeed = 35, -- studs/s into the wall to break it
 	Size = 1,
-	MinRadius = 1.6,
+	MinRadius = 2.0,
 	MaxRadius = 3.4,
-	MinDepth = 1.4,
+	MinDepth = 1.8,
 	MaxDepth = 3.6,
 	MaxDebris = 16, -- chunks that fly off per hit (the rest of the knocked-out ones just vanish)
 	PunchVoxel = 2, -- chunk size when a body smashes through: bold, jagged holes you can see through
@@ -120,6 +126,8 @@ Config.Voxel = {
 	GlassPunchSpeed = 25,
 	PunchRadius = 3.5,
 	PunchGrow = 1.5,
+	TunnelDepth = 5, -- studs: a punch into a solid block thicker than 3 (a building's core) tunnels this deep
+	TunnelGrow = 4, -- extra tunnel depth at the hardest hit
 	PunchKeep = 0.85, -- per wall smashed through (anime-style: it barely slows the body down)
 	GlassKeep = 0.95,
 	PassSeconds = 0.5, -- the hole's edges ignore ragdolls this long so limbs can't snag on them

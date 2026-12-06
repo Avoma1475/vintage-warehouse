@@ -105,7 +105,7 @@ local PROFILES: { [string]: Profile } = {
 		Shapes = { "WedgePart", "Part" },
 	},
 	Foliage = { Size = 1.5, Radius = 1.3, Depth = 1.8, Debris = 0.5, Bit = Vector3.new(1, 1, 1), Shapes = { "Part" } },
-	Stone = { Size = 1, Radius = 0.9, Depth = 0.8, Debris = 1, Bit = Vector3.new(1, 0.8, 0.9), Shapes = ANGULAR },
+	Stone = { Size = 1, Radius = 0.9, Depth = 1, Debris = 1, Bit = Vector3.new(1, 0.8, 0.9), Shapes = ANGULAR },
 	Default = { Size = 1, Radius = 1, Depth = 1, Debris = 1, Bit = Vector3.new(1, 1, 1), Shapes = ANGULAR },
 }
 local PROFILE_OF: { [Enum.Material]: string } = {
@@ -192,10 +192,14 @@ function VoxelBreak.hit(
 	local normalLocal = frame:VectorToObjectSpace(normal)
 	local radius = (V.MinRadius + (V.MaxRadius - V.MinRadius) * strength) * profile.Radius
 	local maxDepth = (V.MinDepth + (V.MaxDepth - V.MinDepth) * strength) * profile.Depth
+	-- How thick the block is along the hit.
+	local ax, ay, az = math.abs(normalLocal.X), math.abs(normalLocal.Y), math.abs(normalLocal.Z)
+	local thickness = if ax >= ay and ax >= az then source.Size.X elseif ay >= az then source.Size.Y else source.Size.Z
 	if punch then
-		-- Through the whole thickness, wide enough for a body to fly through.
+		-- Wide enough for a body to fly through. A wall goes right through; a solid block (a building's
+		-- core behind its facade) gets a deep tunnel instead.
 		radius = math.max(radius, V.PunchRadius + V.PunchGrow * strength)
-		maxDepth = math.huge
+		maxDepth = if thickness <= 3 then math.huge else V.TunnelDepth + V.TunnelGrow * strength
 	end
 
 	-- A skimming hit gouges a longer dent along the way the body was moving.
@@ -241,6 +245,18 @@ function VoxelBreak.hit(
 		math.min(half.Y, snapHigh(hitLocal.Y + boxRadius, -half.Y)),
 		math.min(half.Z, snapHigh(hitLocal.Z + boxRadius, -half.Z))
 	)
+	-- Reach as deep into the block as the hole goes, not just a cube round the hit point.
+	local deep = hitLocal - normalLocal * math.min(maxDepth, thickness)
+	lo = Vector3.new(
+		math.max(-half.X, math.min(lo.X, snapLow(deep.X, -half.X))),
+		math.max(-half.Y, math.min(lo.Y, snapLow(deep.Y, -half.Y))),
+		math.max(-half.Z, math.min(lo.Z, snapLow(deep.Z, -half.Z)))
+	)
+	hi = Vector3.new(
+		math.min(half.X, math.max(hi.X, snapHigh(deep.X, -half.X))),
+		math.min(half.Y, math.max(hi.Y, snapHigh(deep.Y, -half.Y))),
+		math.min(half.Z, math.max(hi.Z, snapHigh(deep.Z, -half.Z)))
+	)
 	if hi.X - lo.X < 0.05 or hi.Y - lo.Y < 0.05 or hi.Z - lo.Z < 0.05 then
 		return false
 	end
@@ -266,11 +282,15 @@ function VoxelBreak.hit(
 				local z2 = math.min(z + voxel, hi.Z)
 				local cLo, cHi = Vector3.new(x, y, z), Vector3.new(x2, y2, z2)
 				local center = (cLo + cHi) / 2
-				local reach = radius * (0.55 + math.random() * 0.5)
 				-- How far into the wall this cube sits, measured from the hit surface.
 				local depth = -(center - hitLocal):Dot(normalLocal)
-				-- Distance with the slide and body directions squashed, so the hole is an oval along them.
+				-- A dent narrows as it goes in (a bowl, not a box); a punch stays wide all the way through.
+				local taper = if maxDepth == math.huge then 1 else 1 - 0.45 * math.clamp(depth / maxDepth, 0, 1)
+				local reach = radius * (0.55 + math.random() * 0.5) * taper
+				-- Distance across the wall face (depth is judged on its own), with the slide and body
+				-- directions squashed, so the hole is an oval along them.
 				local offset = center - hitLocal
+				offset -= normalLocal * offset:Dot(normalLocal)
 				local along = offset:Dot(slideLocal)
 				local lengthwise = offset:Dot(bodyLocal)
 				local distance = math.sqrt(

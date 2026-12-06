@@ -137,6 +137,8 @@ function Station.new(model: Model)
 	self.BrokenChairs = {} :: { [Instance]: { [BasePart]: ChairPartState } }
 	-- True from the start of this table's pan hit to its end (outside crashes leave it alone then).
 	self.Hitting = false
+	-- Infinite-hits dev mode: counts rounds so two players take turns with the pan.
+	self.InfiniteTurn = 0
 	-- Outside crashes (KnockSeat) still waiting to put a chair and its sitter back.
 	self.Knocked = 0
 
@@ -863,8 +865,7 @@ function Station:Swing(winner: Contestant, loser: Contestant): (boolean, boolean
 		return false, false
 	end
 
-	-- Infinite-hits dev mode is just slapping: no launch, no roll, no chair or ground damage.
-	if tuning.Ragdoll and not DevTools.InfiniteHits then
+	if tuning.Ragdoll then
 		local velocity, spin
 		if isMax then
 			velocity = aimed(Config.MaxLaunch.Out, Config.MaxLaunch.Up)
@@ -1239,12 +1240,37 @@ function Station:PlayRounds(): Contestant?
 			return nil
 		end
 
+		-- Dev "infinite hits": no roulette and no game, just the slap, round after round. A dev playing a
+		-- bot always gets the pan; two players take turns.
+		if DevTools.InfiniteHits then
+			local players = {}
+			for _, c in contestants do
+				if c.Player then
+					table.insert(players, c)
+				end
+			end
+			self.InfiniteTurn += 1
+			local winner = if #players == 1 then players[1] else contestants[(self.InfiniteTurn % 2) + 1]
+			self:SetBoard("♾️ INFINITE HITS", self:ScoreLine())
+			local ok, scored = self:DoHit(winner, winner.Opponent :: Contestant)
+			if not ok then
+				return nil
+			end
+			if scored then
+				winner.Hits += 1
+				self:UpdateScoreBoard()
+				for _, c in contestants do
+					self:Send(c, "Score", { me = c.Hits, them = (c.Opponent :: Contestant).Hits })
+				end
+			end
+			continue
+		end
+
 		-- Spin the roulette.
 		local trend = Trends.pick(self.LastTrend)
 		-- Dev override: the in-game dev panel, else Config.Dev.ForceTrend in Studio.
-		-- Infinite hits takes charge: a forced trend is ignored while it's on.
 		local forced = DevTools.ForceTrend or (if RunService:IsStudio() then Config.Dev.ForceTrend else nil)
-		if forced and Trends.get(forced) and not DevTools.InfiniteHits then
+		if forced and Trends.get(forced) then
 			trend = Trends.get(forced)
 		end
 		self.LastTrend = trend.Id
