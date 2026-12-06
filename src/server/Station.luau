@@ -1242,8 +1242,9 @@ function Station:PlayRounds(): Contestant?
 		-- Spin the roulette.
 		local trend = Trends.pick(self.LastTrend)
 		-- Dev override: the in-game dev panel, else Config.Dev.ForceTrend in Studio.
+		-- Infinite hits takes charge: a forced trend is ignored while it's on.
 		local forced = DevTools.ForceTrend or (if RunService:IsStudio() then Config.Dev.ForceTrend else nil)
-		if forced and Trends.get(forced) then
+		if forced and Trends.get(forced) and not DevTools.InfiniteHits then
 			trend = Trends.get(forced)
 		end
 		self.LastTrend = trend.Id
