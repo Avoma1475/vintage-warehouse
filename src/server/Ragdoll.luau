@@ -50,6 +50,8 @@ local LIMITS: { [string]: { number } } = {
 local FRICTION = 6
 
 -- The pan hits the head, so the head leads and the extremities trail behind (a whip, not a plank).
+-- WHIP_AMOUNT scales how much of that spread is applied at launch (1 = all of it).
+local WHIP_AMOUNT = 0.35
 local WHIP: { [string]: number } = {
 	Head = 1.25,
 	UpperTorso = 1.12,
@@ -409,7 +411,10 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 		local center = if mass > 0 then weighted / mass else root.Position
 		local omega = spin or Vector3.zero
 		for _, part in parts do
-			part.AssemblyLinearVelocity = velocity * (WHIP[part.Name] or 1) + omega:Cross(part.Position - center)
+			-- Only a hint of the whip: the full spread at launch speed snaps every joint taut in the first
+			-- frame and the whole body shudders. Softened, the head still leads and the limbs still trail.
+			local whip = 1 + ((WHIP[part.Name] or 1) - 1) * WHIP_AMOUNT
+			part.AssemblyLinearVelocity = velocity * whip + omega:Cross(part.Position - center)
 			part.AssemblyAngularVelocity = omega
 		end
 	end
@@ -433,8 +438,8 @@ function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
 	align.Attachment0 = attachment
 	align.RigidityEnabled = false
 	align.MaxTorque = math.huge
-	align.MaxAngularVelocity = math.huge
-	align.Responsiveness = 60
+	align.MaxAngularVelocity = 45 -- capped, so it can never snap round in one frame
+	align.Responsiveness = 12
 	align.CFrame = torso.CFrame
 	align.Parent = torso
 	table.insert(state.Made, align)
@@ -445,30 +450,47 @@ function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
 	params.FilterDescendantsInstances = { character }
 	params.CollisionGroup = Ragdoll.GROUP -- ignores flying chair pieces
 
+	-- Eases in: from however the body left the chair, it turns head-first and the spin builds up over
+	-- EASE seconds, instead of snapping round in the first frame. Lets go gently too.
+	local EASE = 0.35
+	local start = torso.CFrame.Rotation
 	local angle = 0
 	local started = os.clock()
 	local conn
+	local function release()
+		conn:Disconnect()
+		align.Responsiveness = 4 -- loosen its grip, then let go: the tumble carries on smoothly
+		task.delay(0.15, function()
+			align:Destroy()
+		end)
+	end
 	conn = RunService.Heartbeat:Connect(function(dt)
 		local elapsed = os.clock() - started
-		if saved[character] ~= state or not align.Parent or elapsed > maxSeconds then
+		if saved[character] ~= state or not align.Parent then
 			conn:Disconnect()
 			align:Destroy()
 			return
 		end
 		local velocity = torso.AssemblyLinearVelocity
-		if elapsed > 0.25 and velocity.Y <= 0 and workspace:Raycast(torso.Position, Vector3.new(0, -4, 0), params) then
-			conn:Disconnect()
-			align:Destroy() -- landed: tumble and skid naturally from here
+		local landing = elapsed > 0.25
+			and velocity.Y <= 0
+			and workspace:Raycast(torso.Position, Vector3.new(0, -4, 0), params)
+		if elapsed > maxSeconds or landing then
+			release() -- landed: tumble and skid naturally from here
 			return
 		end
 		if velocity.Magnitude < 3 then
 			return
 		end
-		angle += rate * dt
+		local blend = math.clamp(elapsed / EASE, 0, 1)
+		blend = blend * blend * (3 - 2 * blend) -- smoothstep
+		align.Responsiveness = 12 + 48 * blend
+		angle += rate * blend * dt
 		local up = velocity.Unit
 		local right = up:Cross(Vector3.yAxis)
 		right = if right.Magnitude > 0.05 then right.Unit else Vector3.xAxis
-		align.CFrame = CFrame.fromMatrix(Vector3.zero, right, up) * CFrame.Angles(0, angle, 0)
+		local target = CFrame.fromMatrix(Vector3.zero, right, up) * CFrame.Angles(0, angle, 0)
+		align.CFrame = start:Lerp(target, blend)
 	end)
 end
 
