@@ -21,14 +21,15 @@ local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: num
 			and (part.Material == Enum.Material.Glass or part.Material == Enum.Material.Ice)
 		-- Hard enough (or it's only glass): straight through, and the body keeps flying into the room.
 		local kind = VoxelBreak.kindOf(part)
+		local color = if part:IsA("BasePart") then part.Color else nil
 		if speed >= V.PunchSpeed or (glass and speed >= V.GlassPunchSpeed) then
 			if VoxelBreak.punch(part, at, normal, strength, velocity) then
 				Ragdoll.holdCourse(character, velocity * V.PunchKeep, V.HoldSeconds)
-				FxRemote:FireAllClients("Break", character, at, kind, strength, true)
+				FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color)
 			end
 		elseif speed >= V.MinSpeed then
 			if VoxelBreak.hit(part, at, normal, strength, velocity) then
-				FxRemote:FireAllClients("Break", character, at, kind, strength, false)
+				FxRemote:FireAllClients("Break", character, at, kind, strength, false, normal, velocity, color)
 			end
 		end
 	end
@@ -62,8 +63,9 @@ local function onApproach(
 	end
 	local strength = math.clamp((speed - V.MinSpeed) / 110, 0, 1)
 	local kind = VoxelBreak.kindOf(part)
+	local color = if part:IsA("BasePart") then part.Color else nil
 	if VoxelBreak.punch(part, at, normal, strength, velocity) then
-		FxRemote:FireAllClients("Break", character, at, kind, strength, true)
+		FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color)
 		Ragdoll.holdCourse(character, velocity * (if glass then V.GlassKeep else V.PunchKeep), V.HoldSeconds)
 		FxRemote:FireAllClients("Breakthrough", character, at, normal, velocity, strength)
 		if speed >= Config.Gore.BloodMinSpeed then

@@ -510,7 +510,16 @@ function Station:BreakSeat(seat: Seat, away: Vector3, force: number)
 	self.BrokenChairs[chair] = state
 	seat.Disabled = true -- nobody can sit in the wreck
 	puff(seat.Position, Color3.fromRGB(196, 150, 104), 22)
-	FxRemote:FireAllClients("Break", nil, seat.Position, "Chair", math.clamp(force / 40, 0, 1), false)
+	FxRemote:FireAllClients(
+		"Break",
+		nil,
+		seat.Position,
+		"Chair",
+		math.clamp(force / 40, 0, 1),
+		false,
+		Vector3.yAxis,
+		away * force
+	)
 
 	local side = away:Cross(Vector3.yAxis)
 	for part in state do
