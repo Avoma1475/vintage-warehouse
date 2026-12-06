@@ -10,6 +10,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Ragdoll = require(script.Parent.Ragdoll)
 
+local FxRemote: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
+
 local VoxelBreak = {}
 
 type Record = {
@@ -52,7 +54,12 @@ local function restoreLater(record: Record)
 			piece:Destroy()
 		end
 		records[record.Original] = nil
-		record.Original.Parent = record.Parent
+		-- Fades back in rather than popping into existence.
+		local original = record.Original
+		local solid = original.Transparency
+		original.Transparency = 1
+		original.Parent = record.Parent
+		TweenService:Create(original, TweenInfo.new(0.6, Enum.EasingStyle.Quad), { Transparency = solid }):Play()
 	end)
 end
 
@@ -145,6 +152,34 @@ function VoxelBreak.hit(
 
 	local V = Config.Voxel
 	local profile = PROFILES[PROFILE_OF[source.Material] or "Default"]
+	if profile == PROFILES.Glass then
+		-- Glass doesn't take a neat hole: once it goes, the whole pane shatters out of its frame (so a
+		-- smash that clips a window takes out the window, not a square bite of it). Clients draw the
+		-- pane bursting into falling shards; the server just removes it for everyone.
+		FxRemote:FireAllClients(
+			"Shatter",
+			source.CFrame,
+			source.Size,
+			source.Color,
+			source.Transparency,
+			at,
+			velocity or -normal * 20,
+			strength
+		)
+		for piece in rec.Pieces do
+			pieceOf[piece] = nil
+			piece:Destroy()
+		end
+		table.clear(rec.Pieces)
+		if rec.Original.Parent then
+			rec.Original.Parent = nil
+		end
+		if source ~= rec.Original then
+			source:Destroy()
+		end
+		restoreLater(rec)
+		return true
+	end
 	local voxel = V.Size * profile.Size
 	if punch and profile.Size >= 0.8 then
 		voxel = V.PunchVoxel * profile.Size -- chunky blocks, not confetti (glass stays as shards)
@@ -262,13 +297,16 @@ function VoxelBreak.hit(
 						math.random() - 0.5,
 						math.random() - 0.5
 					) * 20
-					-- Lies around for a few seconds, then shrinks away (no popping out of existence).
-					task.delay(3 + math.random() * 2, function()
+					-- Lies in a pile under the hole for a while, then settles down into the ground and goes
+					-- (sinking reads as rubble settling; shrinking in mid-air didn't make sense).
+					task.delay(V.RubbleSeconds + math.random() * 3, function()
 						if chunk.Parent then
+							chunk.Anchored = true
+							chunk.CanCollide = false
 							local tween = TweenService:Create(
 								chunk,
-								TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-								{ Size = chunk.Size * 0.05 }
+								TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+								{ CFrame = chunk.CFrame - Vector3.new(0, chunk.Size.Magnitude, 0), Transparency = 1 }
 							)
 							tween.Completed:Connect(function()
 								chunk:Destroy()
@@ -276,7 +314,7 @@ function VoxelBreak.hit(
 							tween:Play()
 						end
 					end)
-					Debris:AddItem(chunk, 8) -- safety net
+					Debris:AddItem(chunk, V.RubbleSeconds + 6) -- safety net
 				end
 				z = z2
 			end

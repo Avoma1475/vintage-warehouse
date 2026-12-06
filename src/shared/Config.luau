@@ -124,6 +124,7 @@ Config.Voxel = {
 	PassSeconds = 0.5, -- the hole's edges ignore ragdolls this long so limbs can't snag on them
 	HoldSeconds = 0.5, -- after smashing through, the body is held on course this long (rubble can't deflect it)
 	RubbleDensity = 0.1, -- smashed chunks are this light, so the body shoves them aside
+	RubbleSeconds = 9, -- chunks lie in a pile this long (plus up to 3s) before settling into the ground
 }
 -- Final-victory cutscene on the match-winning round (no aim or skill check). The sting plays in full:
 -- the winner laughs in the chair, slams the table, snatches the pan off it, (cut to the scared loser)

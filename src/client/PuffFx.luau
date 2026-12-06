@@ -10,6 +10,7 @@
 -- lingers longer. Puffs never sink through the floor, poke through the ceiling, or pass back through
 -- the wall they burst from (except through the hole). A new blast shoves older dust out of the way.
 -- One RenderStepped loop moves every puff; parts are local only.
+local Debris = game:GetService("Debris")
 local RunService = game:GetService("RunService")
 
 local Surroundings = require(script.Parent.Surroundings)
@@ -17,12 +18,18 @@ local Surroundings = require(script.Parent.Surroundings)
 local PuffFx = {}
 
 local BLACK = Color3.new(0, 0, 0)
-local MAX_PUFFS = 260
+local MAX_PUFFS = 200 -- each puff is two parts (core + soft halo)
+local HALO = 1.45 -- the halo is this much bigger than the core
+local HAZE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 
 type Wall = { Point: Vector3, Normal: Vector3, Hole: number }
 type Puff = {
 	Part: BasePart,
 	Mesh: SpecialMesh,
+	Halo: BasePart, -- a bigger, faint shell round the core: gives every puff a soft edge
+	HaloMesh: SpecialMesh,
+	Roll: number, -- slow turn about its path, so the grain drifts instead of sitting still
+	Spin: number,
 	Pos: Vector3,
 	Vel: Vector3,
 	Speed0: number,
@@ -72,8 +79,10 @@ local function spawn(pos: Vector3, vel: Vector3, size: number, color: Color3, li
 	part.CanQuery = false
 	part.CanTouch = false
 	part.CastShadow = false
-	part.Material = Enum.Material.SmoothPlastic
-	part.Color = color
+	-- Sand: matte and grainy, so it reads as dust rather than a plastic ball. A little tint jitter
+	-- per puff breaks up the flat look.
+	part.Material = Enum.Material.Sand
+	part.Color = color:Lerp(if math.random() < 0.5 then BLACK else Color3.new(1, 1, 1), math.random() * 0.07)
 	part.Size = Vector3.one
 	part.Transparency = 1
 	local mesh = Instance.new("SpecialMesh")
@@ -82,10 +91,20 @@ local function spawn(pos: Vector3, vel: Vector3, size: number, color: Color3, li
 	mesh.Parent = part
 	part.CFrame = CFrame.new(pos)
 	part.Parent = folder
+	local halo = part:Clone()
+	halo.Material = Enum.Material.SmoothPlastic
+	halo.Color = part.Color:Lerp(Color3.new(1, 1, 1), 0.08)
+	local haloMesh = halo:FindFirstChildOfClass("SpecialMesh") :: SpecialMesh
+	haloMesh.Scale = Vector3.one * size * HALO
+	halo.Parent = part
 	local wall = o.Wall
 	table.insert(puffs, {
 		Part = part,
 		Mesh = mesh,
+		Halo = halo,
+		HaloMesh = haloMesh,
+		Roll = math.random() * math.pi * 2,
+		Spin = (math.random() - 0.5) * 1.6,
 		Pos = pos,
 		Vel = vel,
 		Speed0 = math.max(vel.Magnitude, 0.1),
@@ -159,11 +178,19 @@ RunService.RenderStepped:Connect(function(dt)
 		-- Stretched along its path while fast (a streak), rounder and bigger as it slows (a puff).
 		local stretch = 1 + 2.6 * math.clamp(speed / p.Speed0, 0, 1)
 		p.Mesh.Scale = Vector3.new(size, size * p.Flat, size * stretch)
-		p.Part.CFrame = CFrame.lookAt(p.Pos, p.Pos + p.Look)
+		-- The halo stretches less, so a streak still has a soft round head.
+		local soft = size * HALO
+		p.HaloMesh.Scale = Vector3.new(soft, soft * p.Flat, soft * (1 + (stretch - 1) * 0.55))
+		p.Roll += p.Spin * dt
+		local cf = CFrame.lookAt(p.Pos, p.Pos + p.Look) * CFrame.Angles(0, 0, p.Roll)
+		p.Part.CFrame = cf
+		p.Halo.CFrame = cf
 		-- Pops in, holds, then thins out over the last part of its life.
 		local fadeIn = math.clamp(p.Age / 0.06, 0, 1)
 		local fadeOut = math.clamp((t - 0.5) / 0.5, 0, 1)
-		p.Part.Transparency = 1 - (1 - p.Alpha) * fadeIn * (1 - fadeOut ^ 1.5)
+		local opacity = (1 - p.Alpha) * fadeIn * (1 - fadeOut ^ 1.5)
+		p.Part.Transparency = 1 - opacity
+		p.Halo.Transparency = 1 - opacity * 0.35
 		-- Thinning out: holes appear and it divides into smaller puffs drifting apart.
 		if p.Split and t > 0.55 then
 			p.Split = false
@@ -254,6 +281,39 @@ function PuffFx.blast(
 	end
 	local speed = (if through then 26 else 16) * (0.7 + 0.5 * k)
 	local size = (if through then 1.1 else 0.8) * (0.8 + 0.5 * k)
+	-- A faint haze behind the puffs: the fine dust that hangs in the air, so the blast has depth and
+	-- doesn't look like a few balls floating in clean air.
+	local hazeAt = Instance.new("Attachment")
+	hazeAt.WorldPosition = at + dir * 1.5
+	hazeAt.Parent = workspace.Terrain
+	local haze = Instance.new("ParticleEmitter")
+	haze.Texture = HAZE_TEXTURE
+	haze.Color = ColorSequence.new(dust:Lerp(Color3.new(1, 1, 1), 0.1))
+	haze.LightEmission = 0
+	haze.LightInfluence = 1
+	haze.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 3 + 3 * k),
+		NumberSequenceKeypoint.new(1, 9 + 7 * k),
+	})
+	haze.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.15, if far.Indoor then 0.78 else 0.84),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	local linger = if far.Indoor then 1.5 else 1
+	haze.Lifetime = NumberRange.new(1.6 * linger, 2.6 * linger)
+	haze.Speed = NumberRange.new(3, 6 + 6 * k)
+	haze.SpreadAngle = Vector2.new(60, 60)
+	haze.Drag = 2.5
+	haze.Acceleration = far.Wind * 0.6 + Vector3.yAxis * (if far.Indoor then 0 else 1)
+	haze.Rotation = NumberRange.new(0, 360)
+	haze.RotSpeed = NumberRange.new(-20, 20)
+	haze.EmissionDirection = Enum.NormalId.Front
+	hazeAt.CFrame = CFrame.lookAt(hazeAt.Position, hazeAt.Position + dir)
+	haze.Enabled = false
+	haze.Parent = hazeAt
+	haze:Emit(math.floor(4 + 5 * k))
+	Debris:AddItem(hazeAt, 4.5)
 	burst(far, at + dir * 0.8, dir, math.floor((if through then 9 else 5) + 5 * k), speed, size)
 	if through then
 		burst(near, at + normal * 0.8, normal, math.floor(3 + 3 * k), speed * 0.5, size * 0.8)

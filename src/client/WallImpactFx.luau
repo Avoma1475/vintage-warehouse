@@ -37,10 +37,15 @@ local function tangent(n: Vector3): Vector3
 	return if math.abs(n.Y) < 0.95 then n:Cross(Vector3.yAxis).Unit else n:Cross(Vector3.xAxis).Unit
 end
 
--- The wall surface at `p` (facing `n`), or nil where the wall doesn't continue (the hole, an edge).
+-- The material the current impact is drawn on: cracks and chips stop where the wall changes material
+-- (a crack in brick doesn't run on across the window or the wooden frame next to it).
+local drawingOn: Enum.Material? = nil
+
+-- The wall surface at `p` (facing `n`), or nil where the wall doesn't continue (the hole, an edge, or
+-- a different material).
 local function onWall(p: Vector3, n: Vector3): RaycastResult?
 	local hit = workspace:Raycast(p + n * 1.2, -n * 2.4, wallParams)
-	if hit and hit.Normal:Dot(n) > 0.7 then
+	if hit and hit.Normal:Dot(n) > 0.7 and (drawingOn == nil or hit.Material == drawingOn) then
 		return hit
 	end
 	return nil
@@ -284,8 +289,13 @@ local function impact(
 	-- What the wall looks like right next to the hole (for chip colours and material).
 	local plane1 = tangent(n)
 	local plane2 = n:Cross(plane1)
+	drawingOn = nil
 	local sample = onWall(at + plane1 * (radius + 0.6), n) or onWall(at - plane1 * (radius + 0.6), n)
 	local material = if sample then sample.Material else Enum.Material.Concrete
+	if not sample then
+		return -- nothing of this wall left around the hole to draw on
+	end
+	drawingOn = material
 
 	-- Radial cracks.
 	local count = if glass then math.floor(10 + 4 * k) else math.floor((if through then 8 else 5) + 4 * k)
@@ -388,14 +398,106 @@ task.spawn(function()
 	end
 end)
 
+-- A whole window pane shattering out of its frame (server "Shatter"): it breaks into flat triangular
+-- pieces across its whole face. Near the impact they're blasted along with the body; further out they
+-- mostly just drop out of the frame and fall, so a smash through a window looks like a window going,
+-- not a hole cut in it. Pieces land, lie a moment, then settle away.
+local function shatter(
+	pane: CFrame,
+	size: Vector3,
+	color: Color3,
+	transparency: number,
+	at: Vector3,
+	velocity: Vector3,
+	k: number
+)
+	-- Which local axis is the pane's thickness; shards lie flat in the other two.
+	local thin = if size.X <= size.Y and size.X <= size.Z then "X" elseif size.Y <= size.Z then "Y" else "Z"
+	local w, h = if thin == "X" then size.Z else size.X, if thin == "Y" then size.Z else size.Y
+	local area = w * h
+	local count = math.clamp(math.floor(area * 1.1), 10, 48)
+	local piece = math.sqrt(area / count) * 1.35
+	local flatten = if thin == "X"
+		then CFrame.identity
+		elseif thin == "Y" then CFrame.Angles(0, 0, math.pi / 2)
+		else CFrame.Angles(0, math.pi / 2, 0)
+	local dir = if velocity.Magnitude > 1 then velocity.Unit else pane.LookVector
+	local blast = math.min(velocity.Magnitude * 0.45, 60)
+	local blastRadius = 3 + 5 * k
+	for _ = 1, count do
+		local u, v = (math.random() - 0.5) * w, (math.random() - 0.5) * h
+		local offset = if thin == "X"
+			then Vector3.new(0, v, u)
+			elseif thin == "Y" then Vector3.new(u, 0, v)
+			else Vector3.new(u, v, 0)
+		local shard = Instance.new("WedgePart")
+		shard.Size = Vector3.new(0.05, piece * (0.6 + math.random() * 0.8), piece * (0.6 + math.random() * 0.8))
+		shard.CFrame = pane * CFrame.new(offset) * flatten * CFrame.Angles(math.random() * 6.28, 0, 0)
+		shard.Material = Enum.Material.Glass
+		shard.Color = color:Lerp(WHITE, 0.25)
+		shard.Transparency = math.clamp(transparency + 0.1, 0.25, 0.7)
+		shard.Reflectance = 0.15
+		shard.CanQuery = false
+		shard.CanTouch = false
+		shard.CollisionGroup = "Rubble"
+		shard.CustomPhysicalProperties = PhysicalProperties.new(0.3, 0.6, 0.05)
+		local near = math.clamp(1 - (shard.Position - at).Magnitude / blastRadius, 0, 1)
+		shard.AssemblyLinearVelocity = dir * (2 + blast * near * (0.6 + math.random() * 0.6))
+			+ Vector3.new(math.random() - 0.5, math.random() * 0.5, math.random() - 0.5) * (3 + 8 * near)
+		shard.AssemblyAngularVelocity = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
+			* (4 + 20 * near)
+		shard.Parent = folder
+		task.delay(4 + math.random() * 2.5, function()
+			if shard.Parent then
+				shard.Anchored = true
+				shard.CanCollide = false
+				local tween = TweenService:Create(
+					shard,
+					TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+					{ CFrame = shard.CFrame - Vector3.new(0, 0.6, 0), Transparency = 1 }
+				)
+				tween.Completed:Once(function()
+					shard:Destroy()
+				end)
+				tween:Play()
+			end
+		end)
+		Debris:AddItem(shard, 10)
+	end
+end
+
 function WallImpactFx.start()
 	Fx.OnClientEvent:Connect(
 		function(kind: string, _character, at, material, strength, through, normal, velocity, color)
+			if kind == "Shatter" then
+				-- ("Shatter", paneCFrame, paneSize, colour, transparency, impact point, velocity, strength)
+				local pane, size, tint, alpha, point, push, k =
+					_character, at, material, strength, through, normal, velocity
+				if
+					typeof(pane) == "CFrame"
+					and typeof(size) == "Vector3"
+					and typeof(tint) == "Color3"
+					and typeof(point) == "Vector3"
+					and typeof(push) == "Vector3"
+					and (workspace.CurrentCamera.CFrame.Position - point).Magnitude < REACH
+				then
+					shatter(
+						pane,
+						size,
+						tint,
+						if type(alpha) == "number" then alpha else 0.4,
+						point,
+						push,
+						if type(k) == "number" then math.clamp(k, 0, 1) else 0.5
+					)
+				end
+				return
+			end
 			if kind ~= "Break" or typeof(at) ~= "Vector3" or typeof(normal) ~= "Vector3" then
 				return
 			end
-			if material == "Foliage" or material == "Chair" then
-				return -- hedges and chairs don't crater
+			if material == "Foliage" or material == "Chair" or material == "Glass" then
+				return -- hedges and chairs don't crater; glass shatters whole instead (shatter above)
 			end
 			if (workspace.CurrentCamera.CFrame.Position - at).Magnitude > REACH or not fresh(at) then
 				return
