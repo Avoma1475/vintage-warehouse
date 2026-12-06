@@ -49,9 +49,7 @@ function DevTest.start()
 	if not RunService:IsStudio() then
 		return
 	end
-	print(
-		`[DevTest] Studio test mode: bots off with 2+ players = {Config.Dev.NoBotsWithPlayers}, auto-seat = {Config.Dev.AutoSeatStation}`
-	)
+	print(`[DevTest] Studio test mode: bots off with 2+ players = {Config.Dev.NoBotsWithPlayers}, auto-seat = {Config.Dev.AutoSeatStation}`)
 	if not Config.Dev.AutoSeatStation then
 		return
 	end

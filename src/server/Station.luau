@@ -1353,7 +1353,8 @@ function Station:PlayRounds(): Contestant?
 		if result ~= 0 then
 			local winner = contestants[result]
 			local loser = winner.Opponent :: Contestant
-			if winner.Hits + 1 >= Config.HitsToWin then
+			-- (Dev "infinite hits": no match point, the match just keeps going.)
+			if not DevTools.InfiniteHits and winner.Hits + 1 >= Config.HitsToWin then
 				-- Match point: the final-victory cutscene instead of a normal hit (always lands).
 				if not self:FinalHit(winner, loser) then
 					return nil
@@ -1375,7 +1376,7 @@ function Station:PlayRounds(): Contestant?
 				for _, c in contestants do
 					self:Send(c, "Score", { me = c.Hits, them = (c.Opponent :: Contestant).Hits })
 				end
-				if winner.Hits >= Config.HitsToWin then
+				if not DevTools.InfiniteHits and winner.Hits >= Config.HitsToWin then
 					return winner
 				end
 			end

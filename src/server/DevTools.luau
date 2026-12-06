@@ -7,6 +7,8 @@
 --   "ForceTrend", id | nil       every roulette spin on the server lands on that trend (nil = random)
 --   "ViewCutscene", id, role     seats the dev across from a bot at the nearest empty table and plays
 --                                the cutscene with the dev winning (role "win") or losing ("lose")
+--   "InfiniteHits", on           matches never end (no match point): keep hitting to test destruction
+-- Flight and noclip are client-only (client/DevPanel), so they need nothing here.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -21,6 +23,8 @@ local DevTools = {}
 
 -- Read by Station when it spins the roulette.
 DevTools.ForceTrend = nil :: string?
+-- Read by Station: while on, nobody ever wins a match, so you can keep hitting.
+DevTools.InfiniteHits = false
 
 -- Every cutscene the panel can preview. Station:PreviewCutscene knows how to stage each id.
 DevTools.Cutscenes = {
@@ -83,6 +87,7 @@ local function access(player: Player)
 		trends = trends,
 		cutscenes = DevTools.Cutscenes,
 		forced = DevTools.ForceTrend,
+		infinite = DevTools.InfiniteHits,
 	})
 end
 
@@ -105,6 +110,17 @@ function DevTools.start(stations: { any })
 				end
 			end
 			tell(player, if arg then `Every spin now lands on {Trends.get(arg).Name}` else "Roulette back to random")
+		elseif action == "InfiniteHits" then
+			DevTools.InfiniteHits = arg == true
+			for _, p in Players:GetPlayers() do
+				if DevTools.isDev(p) then
+					DevRemote:FireClient(p, "Infinite", DevTools.InfiniteHits)
+				end
+			end
+			tell(
+				player,
+				if DevTools.InfiniteHits then "Infinite hits: matches never end" else "Matches end normally again"
+			)
 		elseif action == "ViewCutscene" then
 			if not cutscene(arg) or (role ~= "win" and role ~= "lose") then
 				return
