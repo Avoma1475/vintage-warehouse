@@ -38,16 +38,16 @@ local function flash(power: number)
 	cc.Enabled = true
 	-- Frame 1: stark monochrome, bright and contrasty.
 	cc.Saturation = -1
-	cc.Contrast = 0.9 * power
-	cc.Brightness = 0.12 * power
+	cc.Contrast = 0.6 * power
+	cc.Brightness = 0.07 * power
 	cc.TintColor = Color3.new(1, 1, 1)
 	task.delay(HOLD_MONO, function()
 		if token ~= my then
 			return
 		end
 		-- Frame 2: colour comes slamming back oversaturated, warm.
-		cc.Saturation = 0.5 * power
-		cc.Contrast = 0.4 * power
+		cc.Saturation = 0.3 * power
+		cc.Contrast = 0.25 * power
 		cc.Brightness = 0.04 * power
 		cc.TintColor = Color3.new(1, 0.93, 0.85)
 		task.delay(HOLD_COLOR, function()

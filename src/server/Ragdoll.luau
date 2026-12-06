@@ -91,7 +91,7 @@ type Saved = {
 	Made: { Instance },
 	SeatWatch: RBXScriptConnection?,
 	GroundWatch: RBXScriptConnection?,
-	Hold: { Velocity: Vector3, Until: number }?,
+	Hold: { Velocity: Vector3, Start: number, Until: number }?,
 }
 local saved: { [Model]: Saved } = {}
 
@@ -116,35 +116,71 @@ function Ragdoll.isRagdolled(character: Model): boolean
 	return saved[character] ~= nil
 end
 
--- Keeps a ragdolled body moving at `velocity` (used after it smashes through a wall, so it carries on
--- into the room instead of stopping dead at the hole).
--- Adds `delta` to every assembly in the body once (the root and lower torso share one).
-local function nudge(character: Model, delta: Vector3)
-	local done = {}
+-- The body's assemblies (the root and lower torso share one), with the whole body's centre of mass
+-- and its velocity. Momentum is steered by this, never by one limb: a tumbling torso's own velocity
+-- swings around as it spins, so matching it makes the whole body jitter.
+type Motion = { Roots: { BasePart }, Center: Vector3, Velocity: Vector3 }
+local function motionOf(character: Model): Motion?
+	local roots, done = {}, {}
+	local mass, weighted, momentum = 0, Vector3.zero, Vector3.zero
 	for _, part in character:GetChildren() do
 		if part:IsA("BasePart") then
 			local root = part.AssemblyRootPart or part
 			if not done[root] then
 				done[root] = true
-				root.AssemblyLinearVelocity += delta
+				table.insert(roots, root)
+				local m = root.AssemblyMass
+				mass += m
+				weighted += root.AssemblyCenterOfMass * m
+				momentum += root.AssemblyLinearVelocity * m
 			end
 		end
 	end
+	if mass <= 0 then
+		return nil
+	end
+	return { Roots = roots, Center = weighted / mass, Velocity = momentum / mass }
+end
+
+-- Adds `delta` to the whole body's velocity (every limb's own swing is kept).
+local function nudge(motion: Motion, delta: Vector3)
+	for _, root in motion.Roots do
+		root.AssemblyLinearVelocity += delta
+	end
+end
+
+-- The body's overall velocity (centre of mass), or nil if it isn't limp.
+function Ragdoll.velocityOf(character: Model): Vector3?
+	local motion = saved[character] and motionOf(character)
+	return motion and motion.Velocity
 end
 
 -- Keeps a ragdolled body on course at `velocity` for `seconds` (falling under gravity as normal) after
 -- it smashes through a wall: rubble it hits gets shoved aside instead of slowing or deflecting it.
--- Only the drift is corrected each frame, so the limbs still flail. Ends early on any real impact.
+-- Only the body's overall drift is corrected, so the limbs still flail and it keeps tumbling, and the
+-- correction eases off over the second half so there's no visible "let go". Ends early on any real impact.
 function Ragdoll.holdCourse(character: Model, velocity: Vector3, seconds: number)
+	local state = saved[character]
+	local motion = state and motionOf(character)
+	if not state or not motion then
+		return
+	end
+	nudge(motion, velocity - motion.Velocity)
+	local now = os.clock()
+	state.Hold = { Velocity = velocity, Start = now, Until = now + seconds }
+end
+
+-- Smashed through a wall: carry on at `keep` of the speed it had. Chained walls build on the course
+-- it's already held on, so each wall takes the same clean share off instead of a jittery reading.
+function Ragdoll.carryThrough(character: Model, keep: number, seconds: number)
 	local state = saved[character]
 	if not state then
 		return
 	end
-	local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("HumanoidRootPart")
-	if torso and torso:IsA("BasePart") then
-		nudge(character, velocity - torso.AssemblyLinearVelocity)
+	local base = if state.Hold then state.Hold.Velocity else Ragdoll.velocityOf(character)
+	if base then
+		Ragdoll.holdCourse(character, base * keep, seconds)
 	end
-	state.Hold = { Velocity = velocity, Until = os.clock() + seconds }
 end
 
 function Ragdoll.releaseCourse(character: Model)
@@ -154,30 +190,18 @@ function Ragdoll.releaseCourse(character: Model)
 	end
 end
 
--- Relaunch a limp body mid-flight: every part moves at `velocity` plus the tumble `spin` (rad/s)
--- around the body's centre of mass, so it turns over as one figure. Used when it bursts out of a
--- crater or kicks off a crater's rim.
+-- Relaunch a limp body mid-flight: its overall velocity becomes `velocity`, and the tumble `spin`
+-- (rad/s, around the centre of mass) is added on top of whatever it's already doing, so the limbs
+-- keep their swing instead of snapping stiff. Used when it bursts out of a crater or kicks off a rim.
 function Ragdoll.kick(character: Model, velocity: Vector3, spin: Vector3)
-	if not saved[character] then
+	local motion = saved[character] and motionOf(character)
+	if not motion then
 		return
 	end
-	local parts = {}
-	local mass, weighted = 0, Vector3.zero
-	for _, part in character:GetChildren() do
-		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-			table.insert(parts, part)
-			local m = part:GetMass()
-			mass += m
-			weighted += part.Position * m
-		end
-	end
-	if mass <= 0 then
-		return
-	end
-	local center = weighted / mass
-	for _, part in parts do
-		part.AssemblyLinearVelocity = velocity + spin:Cross(part.Position - center)
-		part.AssemblyAngularVelocity = spin
+	local delta = velocity - motion.Velocity
+	for _, root in motion.Roots do
+		root.AssemblyLinearVelocity += delta + spin:Cross(root.AssemblyCenterOfMass - motion.Center)
+		root.AssemblyAngularVelocity += spin
 	end
 end
 
@@ -353,11 +377,16 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 		-- Course hold after a breakthrough: steer back onto the intended path (which still falls).
 		local hold = state.Hold
 		if hold then
-			if os.clock() > hold.Until then
+			local clock = os.clock()
+			local motion = motionOf(character)
+			if clock > hold.Until or not motion then
 				state.Hold = nil
 			else
 				hold.Velocity += Vector3.new(0, -workspace.Gravity * dt, 0)
-				nudge(character, hold.Velocity - torso.AssemblyLinearVelocity)
+				-- Full correction for the first half, easing to none by the end: a soft hand-off to physics.
+				local t = (clock - hold.Start) / math.max(hold.Until - hold.Start, 1e-3)
+				local grip = math.clamp(2 - 2 * t, 0, 1)
+				nudge(motion, (hold.Velocity - motion.Velocity) * grip)
 				now = torso.AssemblyLinearVelocity
 			end
 		end

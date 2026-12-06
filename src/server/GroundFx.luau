@@ -66,7 +66,7 @@ local function onApproach(
 	local color = if part:IsA("BasePart") then part.Color else nil
 	if VoxelBreak.punch(part, at, normal, strength, velocity) then
 		FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color)
-		Ragdoll.holdCourse(character, velocity * (if glass then V.GlassKeep else V.PunchKeep), V.HoldSeconds)
+		Ragdoll.carryThrough(character, if glass then V.GlassKeep else V.PunchKeep, V.HoldSeconds)
 		FxRemote:FireAllClients("Breakthrough", character, at, normal, velocity, strength)
 		if speed >= Config.Gore.BloodMinSpeed then
 			-- Just a mist of blood: the hole leaves nothing to splat on, and no extra debris.

@@ -65,7 +65,7 @@ end
 
 -- Thick soft dust that drifts out of the hole and hangs there.
 local function dustCloud(at: Vector3, normal: Vector3, color: Color3, size: number, through: boolean)
-	local dust = color:Lerp(Color3.new(1, 1, 1), 0.35)
+	local dust = color:Lerp(Color3.new(1, 1, 1), 0.2)
 	local function cloud(side: Vector3)
 		local e = emitter(spot(at + side * 1.2, side, 7), {
 			Texture = SMOKE,
@@ -73,19 +73,19 @@ local function dustCloud(at: Vector3, normal: Vector3, color: Color3, size: numb
 			Size = seq(size, size * 2.6),
 			Transparency = NumberSequence.new({
 				NumberSequenceKeypoint.new(0, 1),
-				NumberSequenceKeypoint.new(0.12, 0.45),
+				NumberSequenceKeypoint.new(0.15, 0.72),
 				NumberSequenceKeypoint.new(1, 1),
 			}),
-			Lifetime = NumberRange.new(2.2, 3.6),
-			Speed = NumberRange.new(2, 7),
+			Lifetime = NumberRange.new(1.6, 2.6),
+			Speed = NumberRange.new(1.5, 5),
 			Drag = 1.2,
 			Acceleration = Vector3.new(0, 1.2, 0), -- drifts up a little and spreads
 			SpreadAngle = Vector2.new(55, 55),
 			Rotation = NumberRange.new(0, 360),
 			RotSpeed = NumberRange.new(-25, 25),
 		})
-		e:Emit(6)
-		stream(e, 10, 1.2)
+		e:Emit(3)
+		stream(e, 4, 0.8)
 	end
 	cloud(normal)
 	if through then
@@ -100,7 +100,7 @@ local function crumble(at: Vector3, normal: Vector3, color: Color3, radius: numb
 	local grit = emitter(a, {
 		Texture = SQUARE,
 		Color = ColorSequence.new(color:Lerp(Color3.new(0, 0, 0), 0.15)),
-		Size = NumberSequence.new(0.18),
+		Size = NumberSequence.new(0.12),
 		Lifetime = NumberRange.new(0.8, 1.3),
 		Speed = NumberRange.new(0, 1.5),
 		Acceleration = Vector3.new(0, -workspace.Gravity * 0.5, 0),
@@ -112,14 +112,14 @@ local function crumble(at: Vector3, normal: Vector3, color: Color3, radius: numb
 		Texture = SMOKE,
 		Color = ColorSequence.new(color:Lerp(Color3.new(1, 1, 1), 0.4)),
 		Size = seq(0.4, 1.4),
-		Transparency = seq(0.6, 1),
+		Transparency = seq(0.78, 1),
 		Lifetime = NumberRange.new(0.9, 1.4),
 		Speed = NumberRange.new(0.5, 2),
 		Acceleration = Vector3.new(0, -4, 0),
 		SpreadAngle = Vector2.new(20, 20),
 	})
-	stream(grit, 22, 2.8)
-	stream(fine, 8, 2.8)
+	stream(grit, 7, 1.8)
+	stream(fine, 3, 1.8)
 end
 
 -- One-shot spray along `dir`.
@@ -129,11 +129,11 @@ local function spray(at: Vector3, dir: Vector3, life: number, count: number, pro
 end
 
 local function sparks(at: Vector3, dir: Vector3, k: number)
-	spray(at, dir, 1.5, math.floor(14 + 18 * k), {
+	spray(at, dir, 1.5, math.floor(5 + 7 * k), {
 		Texture = SPARK,
 		LightEmission = 1,
 		Color = ColorSequence.new(Color3.fromRGB(255, 236, 190), Color3.fromRGB(255, 140, 60)),
-		Size = seq(0.35, 0),
+		Size = seq(0.2, 0),
 		Lifetime = NumberRange.new(0.15, 0.4),
 		Speed = NumberRange.new(25, 55),
 		Drag = 3,
@@ -143,13 +143,13 @@ local function sparks(at: Vector3, dir: Vector3, k: number)
 end
 
 local function glints(at: Vector3, dir: Vector3, k: number)
-	spray(at, dir, 2, math.floor(20 + 20 * k), {
+	spray(at, dir, 2, math.floor(8 + 8 * k), {
 		Texture = GLINT,
 		LightEmission = 1,
 		Color = ColorSequence.new(Color3.fromRGB(220, 240, 255)),
 		Size = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.5),
-			NumberSequenceKeypoint.new(0.5, 0.25),
+			NumberSequenceKeypoint.new(0, 0.3),
+			NumberSequenceKeypoint.new(0.5, 0.15),
 			NumberSequenceKeypoint.new(1, 0),
 		}),
 		Lifetime = NumberRange.new(0.5, 1.1),
@@ -162,10 +162,10 @@ local function glints(at: Vector3, dir: Vector3, k: number)
 end
 
 local function leaves(at: Vector3, dir: Vector3, k: number)
-	spray(at, dir, 4, math.floor(25 + 25 * k), {
+	spray(at, dir, 4, math.floor(10 + 10 * k), {
 		Texture = SQUARE,
 		Color = ColorSequence.new(LEAF, LEAF:Lerp(Color3.fromRGB(150, 160, 60), 0.5)),
-		Size = NumberSequence.new(0.3),
+		Size = NumberSequence.new(0.22),
 		Lifetime = NumberRange.new(1.6, 2.8),
 		Speed = NumberRange.new(6, 16),
 		Drag = 2.5, -- light: they flutter down slowly
@@ -177,10 +177,10 @@ local function leaves(at: Vector3, dir: Vector3, k: number)
 end
 
 local function sawdust(at: Vector3, dir: Vector3, k: number)
-	spray(at, dir, 2.5, math.floor(18 + 18 * k), {
+	spray(at, dir, 2.5, math.floor(8 + 8 * k), {
 		Texture = SQUARE,
 		Color = ColorSequence.new(SAWDUST),
-		Size = seq(0.22, 0.1),
+		Size = seq(0.15, 0.06),
 		Lifetime = NumberRange.new(0.7, 1.4),
 		Speed = NumberRange.new(10, 24),
 		Drag = 2,
@@ -195,11 +195,11 @@ local function flash(at: Vector3, normal: Vector3, color: Color3, k: number)
 	local a = spot(at + normal * 2, normal, 0.5)
 	local light = Instance.new("PointLight")
 	light.Color = color
-	light.Range = 14 + 8 * k
-	light.Brightness = 4 + 3 * k
+	light.Range = 10 + 6 * k
+	light.Brightness = 1.5 + 1.5 * k
 	light.Shadows = false
 	light.Parent = a
-	TweenService:Create(light, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+	TweenService:Create(light, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Brightness = 0,
 	}):Play()
 end
@@ -213,12 +213,12 @@ local function bodyTrail(character: Model, color: Color3)
 	local a = Instance.new("Attachment")
 	a.Parent = torso
 	Debris:AddItem(a, 2.5)
-	local dust = color:Lerp(Color3.new(1, 1, 1), 0.4)
+	local dust = color:Lerp(Color3.new(1, 1, 1), 0.25)
 	local e = emitter(a, {
 		Texture = SMOKE,
 		Color = ColorSequence.new(dust),
-		Size = seq(1, 3.2),
-		Transparency = seq(0.45, 1),
+		Size = seq(0.8, 2.2),
+		Transparency = seq(0.75, 1),
 		Lifetime = NumberRange.new(0.5, 0.9),
 		Speed = NumberRange.new(0, 1),
 		Drag = 2,
@@ -226,7 +226,7 @@ local function bodyTrail(character: Model, color: Color3)
 		Rotation = NumberRange.new(0, 360),
 		RotSpeed = NumberRange.new(-40, 40),
 	})
-	stream(e, 45, 0.8)
+	stream(e, 14, 0.5)
 end
 
 -- One set of extras per spot: a punch-through breaks several blocks, and its approach and slam can
@@ -269,34 +269,26 @@ local function play(
 	-- Bits fly out of the wall face, biased the way the body was going on a smash-through.
 	local dir = if through and velocity.Magnitude > 1 then velocity.Unit else normal
 	local radius = if through then V.PunchRadius + V.PunchGrow * k else V.MinRadius + (V.MaxRadius - V.MinRadius) * k
+	-- Dents get a light touch; the full set is saved for smashing right through.
 	if kind == "Glass" then
 		glints(at, dir, k)
 		if through then
-			glints(at, normal, k * 0.5)
+			flash(at, normal, Color3.fromRGB(210, 235, 255), k)
 		end
-		flash(at, normal, Color3.fromRGB(210, 235, 255), k)
 	elseif kind == "Foliage" then
-		leaves(at, normal, k)
-		if through then
-			leaves(at, dir, k)
-		end
+		leaves(at, if through then dir else normal, k)
 	elseif kind == "Wood" or kind == "Chair" then
 		sawdust(at, dir, k)
-		dustCloud(at, normal, SAWDUST, 1.6 + k, through)
-		if kind == "Wood" and (through or k > 0.4) then
+		dustCloud(at, normal, SAWDUST, 1.2 + 0.8 * k, through)
+		if kind == "Wood" and through then
 			crumble(at, normal, color, radius)
-		end
-		if through then
 			flash(at, normal, Color3.fromRGB(255, 225, 180), k)
 		end
 	else -- Stone, Default
-		dustCloud(at, normal, color, 2 + 1.5 * k, through)
-		if through or k > 0.4 then
-			crumble(at, normal, color, radius)
-		end
+		dustCloud(at, normal, color, 1.4 + k, through)
 		if through then
+			crumble(at, normal, color, radius)
 			sparks(at, dir, k)
-			sparks(at, normal, k * 0.5)
 			flash(at, normal, Color3.fromRGB(255, 225, 180), k)
 		end
 	end

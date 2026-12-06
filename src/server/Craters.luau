@@ -108,7 +108,7 @@ local function step()
 		if not torso then
 			continue
 		end
-		local velocity = torso.AssemblyLinearVelocity
+		local velocity = Ragdoll.velocityOf(character) or torso.AssemblyLinearVelocity -- whole body, not the flailing torso
 		local forward = flat(velocity)
 		if forward.Magnitude < C.RimMinSpeed then
 			continue

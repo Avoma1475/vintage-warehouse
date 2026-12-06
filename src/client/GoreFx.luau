@@ -1228,11 +1228,11 @@ local function breakthrough(character: Model?, at: Vector3, normal: Vector3, vel
 		Shape = Enum.PartType.Cylinder,
 		Material = Enum.Material.Neon,
 		Color = Color3.new(1, 1, 1),
-		Transparency = 0.25,
+		Transparency = 0.6,
 		Size = Vector3.new(0.15, 2, 2),
 		CFrame = flat(at + normal * 0.2, normal, 0),
 	}, 1)
-	local size = 14 + 12 * strength
+	local size = 9 + 7 * strength
 	local t0 = os.clock()
 	local conn
 	conn = RunService.RenderStepped:Connect(function()
@@ -1246,7 +1246,7 @@ local function breakthrough(character: Model?, at: Vector3, normal: Vector3, vel
 		end
 		local d = 2 + (1 - (1 - alpha) ^ 3) * size
 		ring.Size = Vector3.new(0.15, d, d)
-		ring.Transparency = 0.25 + 0.75 * alpha
+		ring.Transparency = 0.6 + 0.4 * alpha
 	end)
 
 	-- Dust blasting out of the front, and out of the far side where the body comes through.
