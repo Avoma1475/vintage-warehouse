@@ -12,6 +12,28 @@ local FxRemote: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForC
 
 local GroundFx = {}
 
+-- The shockwave of a smash-through shoves loose debris already lying around (earlier rubble, chair
+-- pieces) away from the hole, so the scene reacts instead of just adding more on top. Bodies and
+-- anything anchored are left alone.
+local SCATTER_RADIUS = 12
+local function scatter(character: Model, at: Vector3, strength: number)
+	for _, part in workspace:GetPartBoundsInRadius(at, SCATTER_RADIUS) do
+		if part.Anchored or part:IsDescendantOf(character) then
+			continue
+		end
+		local model = part:FindFirstAncestorOfClass("Model")
+		if model and model:FindFirstChildOfClass("Humanoid") then
+			continue -- someone's body: Collateral decides who gets knocked over
+		end
+		local away = part.Position - at
+		local d = away.Magnitude
+		local push = (10 + 16 * strength) * (1 - d / SCATTER_RADIUS)
+		if push > 0 then
+			part.AssemblyLinearVelocity += (if d > 0.1 then away.Unit else Vector3.yAxis) * push + Vector3.yAxis * push * 0.4
+		end
+	end
+end
+
 local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: number, velocity: Vector3, part: Instance?)
 	local V = Config.Voxel
 	local wall = math.abs(normal.Y) < 0.6
@@ -23,9 +45,11 @@ local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: num
 		local kind = VoxelBreak.kindOf(part)
 		local color = if part:IsA("BasePart") then part.Color else nil
 		if speed >= V.PunchSpeed or (glass and speed >= V.GlassPunchSpeed) then
-			if VoxelBreak.punch(part, at, normal, strength, velocity) then
+			local broke, mix = VoxelBreak.punch(part, at, normal, strength, velocity)
+			if broke then
+				scatter(character, at, strength)
 				Ragdoll.holdCourse(character, velocity * V.PunchKeep, V.HoldSeconds)
-				FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color)
+				FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color, mix)
 			end
 		elseif speed >= V.MinSpeed then
 			if VoxelBreak.hit(part, at, normal, strength, velocity) then
@@ -64,8 +88,10 @@ local function onApproach(
 	local strength = math.clamp((speed - V.MinSpeed) / 110, 0, 1)
 	local kind = VoxelBreak.kindOf(part)
 	local color = if part:IsA("BasePart") then part.Color else nil
-	if VoxelBreak.punch(part, at, normal, strength, velocity) then
-		FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color)
+	local broke, mix = VoxelBreak.punch(part, at, normal, strength, velocity)
+	if broke then
+		scatter(character, at, strength)
+		FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color, mix)
 		Ragdoll.carryThrough(character, if glass then V.GlassKeep else V.PunchKeep, V.HoldSeconds)
 		FxRemote:FireAllClients("Breakthrough", character, at, normal, velocity, strength)
 		if speed >= Config.Gore.BloodMinSpeed then

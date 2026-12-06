@@ -13,6 +13,7 @@ local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local PuffFx = require(script.Parent.PuffFx)
+local Surroundings = require(script.Parent.Surroundings)
 
 local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
 
@@ -163,13 +164,15 @@ local function sawdust(at: Vector3, dir: Vector3, k: number)
 	})
 end
 
--- A quick light that lights up the wall and fades.
+-- A quick light that lights up the wall and fades. Fits the setting: barely there in bright daylight,
+-- stronger in a dark room or at night, where it actually would light the place up.
 local function flash(at: Vector3, normal: Vector3, color: Color3, k: number)
+	local dark = Surroundings.at(at + normal).Dark
 	local a = spot(at + normal * 2, normal, 0.5)
 	local light = Instance.new("PointLight")
 	light.Color = color
-	light.Range = 10 + 6 * k
-	light.Brightness = 1.5 + 1.5 * k
+	light.Range = (10 + 6 * k) * (0.8 + 0.5 * dark)
+	light.Brightness = (1.5 + 1.5 * k) * (0.35 + 1.1 * dark)
 	light.Shadows = false
 	light.Parent = a
 	TweenService:Create(light, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
@@ -277,6 +280,19 @@ local DEFAULT_COLOR = {
 	Default = Color3.fromRGB(190, 182, 170),
 }
 
+-- The server's list of other materials broken in the same smash ({ [kind] = colour }), checked.
+local function cleanMix(raw: any): { [string]: Color3 }
+	local mix = {}
+	if type(raw) == "table" then
+		for kind, color in raw do
+			if type(kind) == "string" and typeof(color) == "Color3" then
+				mix[kind] = color
+			end
+		end
+	end
+	return mix
+end
+
 local function play(
 	character: Model?,
 	at: Vector3,
@@ -285,12 +301,30 @@ local function play(
 	through: boolean,
 	normal: Vector3,
 	velocity: Vector3,
-	color: Color3
+	color: Color3,
+	mix: { [string]: Color3 }
 )
 	local V = Config.Voxel
 	-- Bits fly out of the wall face, biased the way the body was going on a smash-through.
 	local dir = if through and velocity.Magnitude > 1 then velocity.Unit else normal
 	local radius = if through then V.PunchRadius + V.PunchGrow * k else V.MinRadius + (V.MaxRadius - V.MinRadius) * k
+	-- The other materials smashed along with it (a window with its frame, the wall around a door):
+	-- each adds its own touch, lighter than the main one.
+	for other, otherColor in mix do
+		if other == kind then
+			continue
+		end
+		if other == "Glass" then
+			glints(at, dir, k * 0.6)
+		elseif other == "Wood" then
+			sawdust(at, dir, k * 0.6)
+		elseif other == "Foliage" then
+			leaves(at, dir, k * 0.6)
+		elseif kind == "Glass" or kind == "Foliage" then
+			-- Plaster or brick around a window or behind a hedge: its dust, which glass alone doesn't make.
+			PuffFx.blast(at, dir, normal, otherColor, k * 0.7, through, radius)
+		end
+	end
 	-- Dents get a light touch; the full set is saved for smashing right through.
 	if kind == "Glass" then
 		glints(at, dir, k)
@@ -301,13 +335,13 @@ local function play(
 		leaves(at, if through then dir else normal, k)
 	elseif kind == "Wood" or kind == "Chair" then
 		sawdust(at, dir, k)
-		PuffFx.blast(at, dir, normal, SAWDUST, k, through)
+		PuffFx.blast(at, dir, normal, SAWDUST, k, through, radius)
 		if kind == "Wood" and through then
 			crumble(at, normal, color, radius)
 			flash(at, normal, Color3.fromRGB(255, 225, 180), k)
 		end
 	else -- Stone, Default
-		PuffFx.blast(at, dir, normal, color, k, through)
+		PuffFx.blast(at, dir, normal, color, k, through, radius)
 		if through then
 			crumble(at, normal, color, radius)
 			sparks(at, dir, k)
@@ -323,24 +357,27 @@ local function play(
 end
 
 function DestructionFx.start()
-	Fx.OnClientEvent:Connect(function(kind: string, character, at, material, strength, through, normal, velocity, color)
-		if kind ~= "Break" or typeof(at) ~= "Vector3" or type(material) ~= "string" then
-			return
+	Fx.OnClientEvent:Connect(
+		function(kind: string, character, at, material, strength, through, normal, velocity, color, mix)
+			if kind ~= "Break" or typeof(at) ~= "Vector3" or type(material) ~= "string" then
+				return
+			end
+			if (workspace.CurrentCamera.CFrame.Position - at).Magnitude > REACH or not fresh(at) then
+				return
+			end
+			play(
+				if typeof(character) == "Instance" and character:IsA("Model") then character else nil,
+				at,
+				material,
+				if type(strength) == "number" then math.clamp(strength, 0, 1) else 0.5,
+				through == true,
+				if typeof(normal) == "Vector3" then normal else Vector3.yAxis,
+				if typeof(velocity) == "Vector3" then velocity else Vector3.zero,
+				if typeof(color) == "Color3" then color else DEFAULT_COLOR[material] or DEFAULT_COLOR.Default,
+				cleanMix(mix)
+			)
 		end
-		if (workspace.CurrentCamera.CFrame.Position - at).Magnitude > REACH or not fresh(at) then
-			return
-		end
-		play(
-			if typeof(character) == "Instance" and character:IsA("Model") then character else nil,
-			at,
-			material,
-			if type(strength) == "number" then math.clamp(strength, 0, 1) else 0.5,
-			through == true,
-			if typeof(normal) == "Vector3" then normal else Vector3.yAxis,
-			if typeof(velocity) == "Vector3" then velocity else Vector3.zero,
-			if typeof(color) == "Color3" then color else DEFAULT_COLOR[material] or DEFAULT_COLOR.Default
-		)
-	end)
+	)
 end
 
 return DestructionFx

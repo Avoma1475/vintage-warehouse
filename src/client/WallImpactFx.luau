@@ -258,6 +258,16 @@ local function impact(
 	wallParams.FilterDescendantsInstances = { map }
 	local V = Config.Voxel
 	local life = V.RestoreSeconds - 0.4
+	-- Shards from earlier smashes lying nearby get blown about by this one.
+	for _, shard in folder:GetChildren() do
+		if shard:IsA("BasePart") and not shard.Anchored then
+			local away = shard.Position - at
+			local d = away.Magnitude
+			if d < 12 and d > 0.1 then
+				shard.AssemblyLinearVelocity += away.Unit * (8 + 12 * k) * (1 - d / 12) + Vector3.yAxis * 4
+			end
+		end
+	end
 	-- Renew the marks already around this spot: the wall's repair timer just restarted too.
 	local now = os.clock()
 	for _, m in marks do

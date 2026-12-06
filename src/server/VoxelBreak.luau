@@ -300,17 +300,37 @@ end
 -- A body hitting a wall hard enough goes straight through: every wall-like block around the impact
 -- (thin along the hit direction - wall bands, glass, piers, partitions) gets a hole through its full
 -- thickness. Floors and ceilings are left alone so bodies don't drop through storeys.
-function VoxelBreak.punch(first: Instance, at: Vector3, normal: Vector3, strength: number, velocity: Vector3?): boolean
+-- Also returns every material it broke ({ [kind] = colour }), so a window smashed together with its
+-- frame and the wall around it gets glass, wood and plaster effects, not just the first part's.
+function VoxelBreak.punch(
+	first: Instance,
+	at: Vector3,
+	normal: Vector3,
+	strength: number,
+	velocity: Vector3?
+): (boolean, { [string]: Color3 })
 	local V = Config.Voxel
 	local reach = (V.PunchRadius + V.PunchGrow * strength) * 1.8
+	local mix: { [string]: Color3 } = {}
 	local map = workspace:FindFirstChild("Map")
 	if not map then
-		return false
+		return false, mix
 	end
 	local params = OverlapParams.new()
 	params.FilterType = Enum.RaycastFilterType.Include
 	params.FilterDescendantsInstances = { map }
-	local broke = VoxelBreak.hit(first, at, normal, strength, velocity, true)
+	local function smash(part: Instance): boolean
+		local kind = VoxelBreak.kindOf(part)
+		local color = if part:IsA("BasePart") then part.Color else nil
+		if VoxelBreak.hit(part, at, normal, strength, velocity, true) then
+			if color and not mix[kind] then
+				mix[kind] = color
+			end
+			return true
+		end
+		return false
+	end
+	local broke = smash(first)
 	for _, part in workspace:GetPartBoundsInRadius(at, reach, params) do
 		if part ~= first and part:IsA("Part") and breakable(part) then
 			local n = part.CFrame:VectorToObjectSpace(normal)
@@ -321,7 +341,7 @@ function VoxelBreak.punch(first: Instance, at: Vector3, normal: Vector3, strengt
 			local aligned = math.max(ax, ay, az) > 0.8
 			local thinnest = thickness <= math.min(size.X, size.Y, size.Z) + 0.01
 			if aligned and thinnest and thickness <= 3 then
-				broke = VoxelBreak.hit(part, at, normal, strength, velocity, true) or broke
+				broke = smash(part) or broke
 			end
 		end
 	end
@@ -343,7 +363,7 @@ function VoxelBreak.punch(first: Instance, at: Vector3, normal: Vector3, strengt
 			end
 		end)
 	end
-	return broke
+	return broke, mix
 end
 
 return VoxelBreak

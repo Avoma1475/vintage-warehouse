@@ -2,7 +2,8 @@
 -- place: change its Id (any public Creator Store audio id). The ids come from the Obsidian note
 -- Rockpaper/Audio Id; YourTurn is the one not listed there yet.
 --   Sfx.play(name) -> Sound?       2D, on your screen only (clicks, chimes, win/lose)
---   Sfx.at(name, position, loud?)  3D, heard by anyone nearby (a chip crunch at someone's mouth);
+--   Sfx.at(name, position, loud?, indoor?) -> Sound?   3D, heard by anyone nearby (a chip crunch at
+--                                  someone's mouth); `indoor` adds a little room reverb;
 --                                  `loud` scales the volume (default 1)
 --   Sfx.stop(sound)                fade out and remove a sound started with Sfx.play
 local ContentProvider = game:GetService("ContentProvider")
@@ -178,10 +179,10 @@ function Sfx.play(name: string): Sound?
 	return sound
 end
 
-function Sfx.at(name: string, position: Vector3, loud: number?)
+function Sfx.at(name: string, position: Vector3, loud: number?, indoor: boolean?): Sound?
 	local spec = Sfx.Sounds[name]
 	if not spec then
-		return
+		return nil
 	end
 	local holder = Instance.new("Attachment")
 	holder.Name = `Sfx_{name}`
@@ -191,7 +192,23 @@ function Sfx.at(name: string, position: Vector3, loud: number?)
 	sound.Volume *= loud or 1
 	sound.RollOffMinDistance = spec.Near or 8
 	sound.RollOffMaxDistance = spec.Range or 90
+	if indoor then
+		-- In a room: a short echo off the walls, and a touch of low end.
+		local reverb = Instance.new("ReverbSoundEffect")
+		reverb.DecayTime = 0.9
+		reverb.Density = 0.8
+		reverb.Diffusion = 0.9
+		reverb.DryLevel = 0
+		reverb.WetLevel = -8
+		reverb.Parent = sound
+		local eq = Instance.new("EqualizerSoundEffect")
+		eq.LowGain = 3
+		eq.MidGain = 0
+		eq.HighGain = -2
+		eq.Parent = sound
+	end
 	start(spec, sound, holder)
+	return sound
 end
 
 function Sfx.stop(sound: Sound?)
