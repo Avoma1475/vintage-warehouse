@@ -4,7 +4,9 @@
 -- loses no speed, it just reads like the hit landed with weight.
 -- Driven by the server's "Break" event (Fx remote): full strength for a smash-through, a softer
 -- version for a hard dent. Only for walls near enough to see, and at most one every 0.2s.
+-- Smash-throughs also get a blink of faint manga speed lines around the edges of the screen.
 local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
@@ -70,6 +72,50 @@ local function flash(power: number)
 	end)
 end
 
+-- Manga speed lines: thin white lines radiating in from the screen edges toward the centre, there
+-- for a blink and gone. Only on smash-throughs, and kept faint.
+local lineGui: ScreenGui? = nil
+local LINES = 28
+
+local function speedLines(power: number)
+	if not lineGui then
+		local gui = Instance.new("ScreenGui")
+		gui.Name = "SpeedLines"
+		gui.IgnoreGuiInset = true
+		gui.ResetOnSpawn = false
+		gui.DisplayOrder = -2 -- under the letterbox and every menu
+		gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+		lineGui = gui
+	end
+	local gui = lineGui :: ScreenGui
+	local view = workspace.CurrentCamera.ViewportSize
+	local reach = view.Magnitude / 2
+	for i = 1, LINES do
+		local angle = (i / LINES) * math.pi * 2 + (math.random() - 0.5) * 0.18
+		local inner = reach * (0.45 + math.random() * 0.2) -- leave the middle (the action) clear
+		local length = reach - inner + 20
+		local mid = (inner + length / 2)
+		local line = Instance.new("Frame")
+		line.BorderSizePixel = 0
+		line.BackgroundColor3 = Color3.new(1, 1, 1)
+		line.BackgroundTransparency = 1 - 0.35 * power
+		line.AnchorPoint = Vector2.new(0.5, 0.5)
+		line.Size = UDim2.fromOffset(length, 1 + math.random() * 2)
+		line.Position = UDim2.fromOffset(view.X / 2 + math.cos(angle) * mid, view.Y / 2 + math.sin(angle) * mid)
+		line.Rotation = math.deg(angle)
+		line.Parent = gui
+		local tween = TweenService:Create(
+			line,
+			TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{ BackgroundTransparency = 1 }
+		)
+		tween.Completed:Once(function()
+			line:Destroy()
+		end)
+		tween:Play()
+	end
+end
+
 function ImpactFrame.start()
 	Fx.OnClientEvent:Connect(function(kind: string, _character, at, material, strength, through)
 		if kind ~= "Break" or typeof(at) ~= "Vector3" or material == "Chair" then
@@ -88,6 +134,9 @@ function ImpactFrame.start()
 		-- Softer for dents and for walls further away.
 		local power = (if through == true then 1 else 0.55) * (1 - 0.5 * distance / REACH)
 		flash(power)
+		if through == true then
+			speedLines(power)
+		end
 		if CineCam.isActive() then
 			CineCam.punch(5 * power)
 		end

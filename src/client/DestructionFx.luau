@@ -1,17 +1,18 @@
 -- Extra destruction effects, layered on top of GoreFx's shockwave/dust/rubble. Driven by the server's
 -- "Break" event (Fx remote): character, at, material kind, strength 0-1, through?, normal, velocity,
 -- wall colour. Per material:
---   * a dust cloud that drifts out of the hole and hangs in the air for a few seconds
+--   * a stylized dust blast (PuffFx): streaks that slow into billowing puffs, then break up
 --   * grit and dust trickling down from the top edge of the hole after the hit (stone, wood)
 --   * sparks off stone, glints off glass, leaves fluttering down from hedges, sawdust off wood
 --   * a short light flash that lights up the wall
---   * dust streaming off the body for a moment after it bursts through
+--   * dust streaming off the body and a glowing white speed streak as it bursts through
 -- All particles, textures built into Roblox; everything cleans itself up.
 local Debris = game:GetService("Debris")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local PuffFx = require(script.Parent.PuffFx)
 
 local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
 
@@ -63,35 +64,7 @@ local function stream(e: ParticleEmitter, rate: number, seconds: number)
 	end
 end
 
--- Thick soft dust that drifts out of the hole and hangs there.
-local function dustCloud(at: Vector3, normal: Vector3, color: Color3, size: number, through: boolean)
-	local dust = color:Lerp(Color3.new(1, 1, 1), 0.2)
-	local function cloud(side: Vector3)
-		local e = emitter(spot(at + side * 1.2, side, 7), {
-			Texture = SMOKE,
-			Color = ColorSequence.new(dust, dust:Lerp(Color3.new(0.8, 0.8, 0.8), 0.4)),
-			Size = seq(size, size * 2.6),
-			Transparency = NumberSequence.new({
-				NumberSequenceKeypoint.new(0, 1),
-				NumberSequenceKeypoint.new(0.15, 0.72),
-				NumberSequenceKeypoint.new(1, 1),
-			}),
-			Lifetime = NumberRange.new(1.6, 2.6),
-			Speed = NumberRange.new(1.5, 5),
-			Drag = 1.2,
-			Acceleration = Vector3.new(0, 1.2, 0), -- drifts up a little and spreads
-			SpreadAngle = Vector2.new(55, 55),
-			Rotation = NumberRange.new(0, 360),
-			RotSpeed = NumberRange.new(-25, 25),
-		})
-		e:Emit(3)
-		stream(e, 4, 0.8)
-	end
-	cloud(normal)
-	if through then
-		cloud(-normal) -- dust rolls out into the room on the far side too
-	end
-end
+-- Stylized dust blast (PuffFx): streaks that slow into billowing puffs, then break up.
 
 -- Grit and fine dust trickling from the top edge of the hole for a few seconds.
 local function crumble(at: Vector3, normal: Vector3, color: Color3, radius: number)
@@ -229,6 +202,55 @@ local function bodyTrail(character: Model, color: Color3)
 	stream(e, 14, 0.5)
 end
 
+-- A glowing white streak along the body's path as it bursts through (the manga "light slash"), with
+-- two thin speed lines beside it. Trails on the torso, switched off after a moment.
+local function speedStreak(character: Model)
+	local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("HumanoidRootPart")
+	if not torso or not torso:IsA("BasePart") then
+		return
+	end
+	local made: { Instance } = {}
+	local function trail(offset: Vector3, half: number, life: number, alpha: number)
+		local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
+		a0.Position = offset + Vector3.new(0, half, 0)
+		a1.Position = offset - Vector3.new(0, half, 0)
+		a0.Parent, a1.Parent = torso, torso
+		local t = Instance.new("Trail")
+		t.Attachment0, t.Attachment1 = a0, a1
+		t.FaceCamera = true
+		t.LightEmission = 1
+		t.Brightness = 2
+		t.Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(255, 244, 220))
+		t.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, alpha),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		t.WidthScale = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) })
+		t.Lifetime = life
+		t.MinLength = 0.05
+		t.Parent = torso
+		table.insert(made, a0)
+		table.insert(made, a1)
+		table.insert(made, t)
+		return t
+	end
+	local trails = {
+		trail(Vector3.zero, 0.9, 0.22, 0.3),
+		trail(Vector3.new(1.6, 0.4, 0), 0.06, 0.32, 0.55),
+		trail(Vector3.new(-1.5, -0.5, 0), 0.06, 0.28, 0.6),
+	}
+	task.delay(0.55, function()
+		for _, t in trails do
+			t.Enabled = false
+		end
+		task.delay(0.4, function()
+			for _, inst in made do
+				inst:Destroy()
+			end
+		end)
+	end)
+end
+
 -- One set of extras per spot: a punch-through breaks several blocks, and its approach and slam can
 -- both report the same wall.
 local recent: { { At: Vector3, Time: number } } = {}
@@ -279,21 +301,24 @@ local function play(
 		leaves(at, if through then dir else normal, k)
 	elseif kind == "Wood" or kind == "Chair" then
 		sawdust(at, dir, k)
-		dustCloud(at, normal, SAWDUST, 1.2 + 0.8 * k, through)
+		PuffFx.blast(at, dir, normal, SAWDUST, k, through)
 		if kind == "Wood" and through then
 			crumble(at, normal, color, radius)
 			flash(at, normal, Color3.fromRGB(255, 225, 180), k)
 		end
 	else -- Stone, Default
-		dustCloud(at, normal, color, 1.4 + k, through)
+		PuffFx.blast(at, dir, normal, color, k, through)
 		if through then
 			crumble(at, normal, color, radius)
 			sparks(at, dir, k)
 			flash(at, normal, Color3.fromRGB(255, 225, 180), k)
 		end
 	end
-	if through and character and kind ~= "Glass" and kind ~= "Foliage" then
-		bodyTrail(character, color)
+	if through and character then
+		speedStreak(character)
+		if kind ~= "Glass" and kind ~= "Foliage" then
+			bodyTrail(character, color)
+		end
 	end
 end
 

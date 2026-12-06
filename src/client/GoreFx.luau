@@ -1229,7 +1229,6 @@ local function breakthrough(character: Model?, at: Vector3, normal: Vector3, vel
 	local color = if wall then wall.Color else Color3.fromRGB(170, 160, 150)
 	local material = if wall then wall.Material else Enum.Material.Concrete
 	local dir = if velocity.Magnitude > 1 then velocity.Unit else -normal
-	local dust = color:Lerp(Color3.new(1, 1, 1), 0.45)
 
 	-- Shockwave ring flat on the wall, racing outward.
 	local ring = make({
@@ -1257,10 +1256,7 @@ local function breakthrough(character: Model?, at: Vector3, normal: Vector3, vel
 		ring.Transparency = 0.6 + 0.4 * alpha
 	end)
 
-	-- Dust blasting out of the front, and out of the far side where the body comes through.
-	-- Short, thin puffs off the wall faces, kept out of the hole so the body stays visible.
-	burst(at + normal * 2.5, dust, math.floor(10 + 10 * strength), 10 + 8 * strength, 0.9)
-	burst(at - normal * 3, dust, math.floor(8 + 8 * strength), 8 + 6 * strength, 0.8)
+	-- (The dust itself is DestructionFx/PuffFx: stylized puffs, so no soft blur here to clash with it.)
 
 	-- Rubble flying through with the body.
 	for _ = 1, math.floor(3 + 3 * strength) do
