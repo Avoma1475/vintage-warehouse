@@ -28,6 +28,9 @@ local BLOOD = { Color3.fromRGB(156, 10, 16), Color3.fromRGB(122, 4, 10), Color3.
 local BLACK = Color3.new(0, 0, 0)
 local DIRT = Color3.fromRGB(92, 64, 42)
 local MUD = Color3.fromRGB(64, 44, 30)
+-- Freshly turned earth: lighter and warmer than DIRT (the Ground material renders dark from above).
+local EARTH = Color3.fromRGB(134, 96, 62)
+local TURF = Color3.fromRGB(78, 128, 48) -- torn grass, a shade darker than the lawn
 local GRASS = Color3.fromRGB(96, 145, 58)
 local LEAF = Color3.fromRGB(58, 104, 40)
 local CHUNK_GROUP = "ChairDebris" -- registered by the server: doesn't hit ragdolls or each other
@@ -207,13 +210,12 @@ local function fadeAway(part: BasePart, after: number, shrink: boolean?)
 		if not part.Parent then
 			return
 		end
-		-- Debris and rocks shrink away; flat marks fade out. Parts riding on them (the grass cap on a
-		-- turf slab) vanish at once rather than hang in the air as the slab shrinks under them.
-		if shrink then
-			for _, child in part:GetChildren() do
-				if child:IsA("BasePart") then
-					TweenService:Create(child, TweenInfo.new(0.12), { Transparency = 1 }):Play()
-				end
+		-- Debris and rocks shrink away; flat marks fade out. Parts riding on them (a turf slab's grass
+		-- cap, a crater lip's wedges) fade with them: at once on a shrinking slab, so nothing hangs in
+		-- the air as it shrinks under them.
+		for _, child in part:GetChildren() do
+			if child:IsA("BasePart") then
+				TweenService:Create(child, TweenInfo.new(if shrink then 0.12 else 1.5), { Transparency = 1 }):Play()
 			end
 		end
 		local tween = if shrink
@@ -842,7 +844,7 @@ local function slab(surface: Surface, spot: Vector3, outward: Vector3, scale: nu
 	local sod = surface.Kind == "Soil"
 	if sod then
 		-- Torn turf: a clod of brown earth with the grass still on top.
-		material, color = Enum.Material.Ground, DIRT:Lerp(MUD, math.random() * 0.6)
+		material, color = Enum.Material.Ground, EARTH:Lerp(MUD, math.random() * 0.5)
 	end
 	local rock = make({
 		Material = material,
@@ -861,7 +863,7 @@ local function slab(surface: Surface, spot: Vector3, outward: Vector3, scale: nu
 		cap.CanTouch = false
 		cap.CastShadow = false
 		cap.Material = Enum.Material.Grass
-		cap.Color = GRASS:Lerp(BLACK, math.random() * 0.25)
+		cap.Color = TURF:Lerp(BLACK, math.random() * 0.2)
 		cap.TopSurface = Enum.SurfaceType.Smooth
 		cap.BottomSurface = Enum.SurfaceType.Smooth
 		cap.Size = Vector3.new(dims.X + 0.06, capHeight, dims.Z + 0.06)
@@ -901,13 +903,91 @@ local function rockRing(surface: Surface, impact: Impact, radius: number, count:
 	end
 end
 
+-- The raised earth lip of a crater: a continuous ring of ridges (a steep bare-earth face inside, a
+-- grassy slope outside) round the hole, so it reads as a bowl punched into the lawn rather than a
+-- flat mark. Stretched with the crater; pushed higher ahead of a skimming landing. Rises out of the
+-- ground on impact.
+local function berm(surface: Surface, impact: Impact, radius: number, height: number, life: number)
+	local at, n = surface.Position, surface.Normal
+	local axis = impact.Axis
+	local cross = n:Cross(axis)
+	local major = radius * impact.Elongation
+	local segments = math.clamp(math.floor(major * 4), 14, 32)
+	local function rim(angle: number): Vector3
+		return at + axis * math.cos(angle) * major + cross * math.sin(angle) * radius
+	end
+	for i = 0, segments - 1 do
+		local a0 = (i / segments) * math.pi * 2
+		local p0, p1 = rim(a0), rim(a0 + math.pi * 2 / segments)
+		local mid = (p0 + p1) / 2
+		local chord = p1 - p0
+		local outward = (inPlane(chord:Cross(n), n) or cross)
+		if outward:Dot(mid - at) < 0 then
+			outward = -outward
+		end
+		local ahead = if impact.Travel then math.max(outward:Dot(impact.Travel), 0) * impact.Shallow else 0
+		local h = height * (0.75 + math.random() * 0.5) * (1 + ahead * 0.8)
+		local inner = h * 1.3 -- steep bare face
+		local outer = h * 2.6 -- long grassy slope back down to the lawn
+		if not (supported(mid - outward * inner, at, n) and supported(mid + outward * outer, at, n)) then
+			continue
+		end
+		local length = chord.Magnitude * 1.15
+		local base = mid + n * (h / 2 - 0.02)
+		-- A WedgePart's slope runs down toward its front (LookVector): the crest is its back edge.
+		local inside = onSurface(base - outward * inner / 2, n, -outward)
+		local outside = onSurface(base + outward * outer / 2, n, outward)
+		local face = make({
+			Material = Enum.Material.Ground,
+			Color = EARTH:Lerp(MUD, 0.2 + math.random() * 0.3),
+			Size = Vector3.new(length, h, inner),
+			CFrame = inside,
+			CastShadow = true,
+		}, life, surface.Part, false)
+		local slope = make({
+			Material = Enum.Material.Grass,
+			Color = TURF:Lerp(BLACK, math.random() * 0.15),
+			Size = Vector3.new(length, h, outer),
+			CFrame = outside,
+			CastShadow = true,
+		}, life, surface.Part, false)
+		-- make() builds Parts; swap in wedges of the same look.
+		for _, part in { face, slope } do
+			local wedge = Instance.new("WedgePart")
+			wedge.Anchored = part.Anchored
+			wedge.CanCollide = false
+			wedge.CanQuery = false
+			wedge.CanTouch = false
+			wedge.Material = part.Material
+			wedge.Color = part.Color
+			wedge.Size = part.Size
+			wedge.CFrame = part.CFrame
+			wedge.TopSurface = Enum.SurfaceType.Smooth
+			wedge.BottomSurface = Enum.SurfaceType.Smooth
+			wedge.Parent = part
+			part.Transparency = 1
+			if part.Anchored then
+				erupt(wedge, part.CFrame, h, 0.12 + math.random() * 0.05)
+			else
+				local weld = Instance.new("WeldConstraint")
+				weld.Part0 = part
+				weld.Part1 = wedge
+				wedge.Anchored = false
+				wedge.Massless = true
+				weld.Parent = wedge
+			end
+			table.insert(flapParts, part)
+		end
+	end
+end
+
 -- Soil: a crater stretched along the landing, deepest in the middle, turf torn up around the rim and
 -- piled up ahead of a skimming landing.
 local function crater(surface: Surface, impact: Impact)
 	prune()
 	local at, n = surface.Position, surface.Normal
 	local k = impact.K
-	local radius = 1.2 + 2.3 * k
+	local radius = 1.8 + 3.2 * k
 	local travel = impact.Travel
 	-- A skimming landing digs in a little ahead of where it first touched.
 	if travel then
@@ -930,10 +1010,13 @@ local function crater(surface: Surface, impact: Impact)
 	plough(edgeParts, at, major * 1.3)
 	plough(flapParts, at, major * 1.2)
 	table.insert(circles, { Center = at, Radius = major * 1.3, Expires = os.clock() + life })
-	bodyPrint(fitted, impact, radius * 1.3, DIRT, Enum.Material.Ground, 0.03, 0)
-	bodyPrint(fitted, impact, radius * 0.75, MUD, Enum.Material.Mud, 0.05, 0)
-	-- A dark, damp middle: reads as depth, the deepest point of the hole.
-	bodyPrint(fitted, impact, radius * 0.4, MUD:Lerp(BLACK, 0.45), Enum.Material.Mud, 0.07, 0)
+	-- Turned earth across the floor, darker toward a damp middle: shading that reads as a bowl.
+	bodyPrint(fitted, impact, radius * 1.15, EARTH, Enum.Material.Ground, 0.03, 0)
+	bodyPrint(fitted, impact, radius * 0.8, EARTH:Lerp(MUD, 0.45), Enum.Material.Ground, 0.045, 0)
+	bodyPrint(fitted, impact, radius * 0.5, MUD, Enum.Material.Mud, 0.06, 0)
+	bodyPrint(fitted, impact, radius * 0.25, MUD:Lerp(BLACK, 0.35), Enum.Material.Mud, 0.075, 0)
+	-- The raised lip all the way round.
+	berm(fitted, impact, radius * 1.15, 0.35 + 0.55 * k, life)
 	-- Clods of earth and grass spilled across the crater and just past its rim.
 	local plane = n:Cross(impact.Axis)
 	for _ = 1, math.floor(6 + 8 * k) do
@@ -945,7 +1028,7 @@ local function crater(surface: Surface, impact: Impact)
 			local grassy = d > radius and math.random() < 0.6
 			make({
 				Material = if grassy then Enum.Material.Grass else Enum.Material.Ground,
-				Color = if grassy then GRASS:Lerp(BLACK, math.random() * 0.2) else DIRT:Lerp(MUD, math.random()),
+				Color = if grassy then TURF:Lerp(BLACK, math.random() * 0.2) else EARTH:Lerp(MUD, math.random() * 0.6),
 				Size = Vector3.new(s, s * (0.5 + math.random() * 0.4), s * (0.7 + math.random() * 0.6)),
 				CFrame = onSurface(spot + n * (s * 0.2), n, impact.Axis)
 					* CFrame.Angles(math.random() * 0.6, math.random() * 6.28, math.random() * 0.6),
@@ -954,10 +1037,10 @@ local function crater(surface: Surface, impact: Impact)
 		end
 	end
 
-	-- Slabs of turf and earth burst up around the rim; a big hit adds an inner ring.
-	rockRing(fitted, impact, radius * 1.35, math.floor(9 + 7 * k), 1 + 1.6 * k)
+	-- Slabs of turf torn up and thrown onto the lip; a big hit breaks the ground up further out too.
+	rockRing(fitted, impact, radius * 1.3, math.floor(5 + 6 * k), 0.7 + 1.1 * k)
 	if k > 0.45 then
-		rockRing(fitted, impact, radius * 0.75, math.floor(5 + 4 * k), 0.6 + 0.8 * k)
+		rockRing(fitted, impact, radius * 1.75, math.floor(4 + 5 * k), 0.5 + 0.7 * k)
 	end
 	debris(fitted, travel or impact.Axis, math.floor(5 + 7 * k), k)
 	dusty(k, at + n * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
@@ -972,7 +1055,7 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 	local hard = speed >= GORE.TearMinSpeed
 	-- Walls that actually break get their crater drawn by WallImpactFx instead (no doubled cracks).
 	local walled = isWall(n) and speed >= Config.Voxel.MinSpeed
-	if nearFurniture(surface.Position, (1.2 + 2.3 * k) * 1.4) then
+	if nearFurniture(surface.Position, (1.8 + 3.2 * k) * 1.4) then
 		-- Landed by a table or chair: the dirt still flies, but no mark is left under the furniture.
 		debris(surface, along, math.floor(5 + 7 * k), k)
 		dusty(k, surface.Position + n * 0.6, DIRT, math.floor(24 + 30 * k), 14 + 18 * k, 1.2 + k)
@@ -1100,33 +1183,59 @@ local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number)
 			plough(edgeParts, center, w / 2 - 0.1)
 			local life = GORE.GougeSeconds + math.random() * 3
 			if not inCrater(center) then
+				-- Ragged, not ruler-straight: each piece a touch wider or narrower and slightly turned.
+				local wobble = frame * CFrame.Angles(0, (math.random() - 0.5) * 0.12, 0)
+				local wi = w * (0.85 + math.random() * 0.3)
 				make({
 					Material = Enum.Material.Ground,
-					Color = DIRT,
-					Size = Vector3.new(w, 0.12, step + 0.12),
-					CFrame = frame,
+					Color = EARTH:Lerp(MUD, math.random() * 0.25),
+					Size = Vector3.new(wi, 0.12, step + 0.3),
+					CFrame = wobble,
 				}, life, surface.Part)
-				-- The dark core shows how hard it dug: wide when fast, a thin line as it slows.
+				-- The darker gouged furrow shows how hard it dug: wide when fast, narrowing as it slows.
 				if depth > 0.2 then
 					make({
-						Material = Enum.Material.Mud,
-						Color = MUD,
-						Size = Vector3.new(w * 0.55 * depth, 0.13, step + 0.12),
-						CFrame = frame,
+						Material = Enum.Material.Ground,
+						Color = EARTH:Lerp(MUD, 0.6),
+						Size = Vector3.new(wi * 0.5 * depth, 0.13, step + 0.3),
+						CFrame = wobble,
 					}, life, surface.Part)
 				end
 			end
 			for _, side in { -1, 1 } do
 				local edgeSpot = center + right * side * (w / 2 + 0.15)
 				if not inCrater(edgeSpot) and not inTrench(edgeSpot) and supported(edgeSpot, center, n) then
+					-- Turf peeled up along each side: earth showing on the inside, grass on top.
+					local h = (0.25 + math.random() * 0.25) * (0.6 + depth * 0.7)
 					local edge = make({
-						Material = Enum.Material.Grass,
-						Color = GRASS,
-						Size = Vector3.new(0.4, (0.2 + math.random() * 0.25) * (0.6 + depth * 0.6), step + 0.08),
+						Material = Enum.Material.Ground,
+						Color = EARTH:Lerp(MUD, 0.3),
+						Size = Vector3.new(0.5, h, step + 0.1),
 						CFrame = frame
-							* CFrame.new(side * (w / 2 + 0.15), 0.06, 0)
-							* CFrame.Angles(0, 0, math.rad(side * (15 + math.random() * 25))),
+							* CFrame.new(side * (w / 2 + 0.2), h / 2 - 0.05, 0)
+							* CFrame.Angles(0, 0, math.rad(side * (20 + math.random() * 25))),
 					}, life, surface.Part)
+					local lip = Instance.new("Part")
+					lip.Anchored = edge.Anchored
+					lip.CanCollide = false
+					lip.CanQuery = false
+					lip.CanTouch = false
+					lip.CastShadow = false
+					lip.Material = Enum.Material.Grass
+					lip.Color = TURF
+					lip.TopSurface = Enum.SurfaceType.Smooth
+					lip.BottomSurface = Enum.SurfaceType.Smooth
+					lip.Size = Vector3.new(0.56, 0.12, step + 0.12)
+					lip.CFrame = edge.CFrame * CFrame.new(0, h / 2, 0)
+					if not edge.Anchored then
+						lip.Anchored = false
+						lip.Massless = true
+						local weld = Instance.new("WeldConstraint")
+						weld.Part0 = edge
+						weld.Part1 = lip
+						weld.Parent = lip
+					end
+					lip.Parent = edge
 					table.insert(edgeParts, edge)
 				end
 			end
@@ -1199,12 +1308,12 @@ local function carve(character: Model, k: number, bloody: boolean)
 				lastDir = dir
 				local sideways = math.abs(torso.CFrame.RightVector:Dot(dir))
 				local pace = math.clamp(sliding / 45, 0.35, 1.1)
-				local width = (0.6 + 0.9 * sideways) * (0.8 + 0.5 * k) * pace
+				local width = (1.3 + 1.3 * sideways) * (0.8 + 0.5 * k) * pace -- about a body wide
 				if last and (hit.Position - last).Magnitude > 0.5 then
 					dragSegment(last, hit.Position, width, pace)
 					local surface = fromHit(hit)
 					lastSurface = surface
-					if math.random() < 0.1 then
+					if math.random() < 0.3 then
 						debris(surface, dir, 1, k * 0.4)
 					end
 					local smear = if surface.Kind == "Soil" then 0.15 elseif surface.Kind == "Foliage" then 0 else 0.45

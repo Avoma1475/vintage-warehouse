@@ -134,7 +134,7 @@ function Craters.slam(character: Model, at: Vector3, speed: number, velocity: Ve
 	end
 	-- Same size and shape as GoreFx draws: radius from the speed, stretched and pushed along a skim.
 	local k = math.clamp((speed - Config.Gore.BloodMinSpeed) / 130, 0, 1)
-	local base = 1.2 + 2.3 * k
+	local base = 1.8 + 3.2 * k -- matches GoreFx's crater
 	local forward = flat(velocity)
 	local into = math.max(-velocity.Y, 1)
 	local shallow = math.clamp((forward.Magnitude / into - 0.5) / 2, 0, 1)
