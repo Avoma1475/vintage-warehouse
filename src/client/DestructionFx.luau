@@ -25,6 +25,38 @@ local SPARK = "rbxasset://textures/particles/fire_sparks_main.dds"
 local GLINT = "rbxasset://textures/particles/sparkles_main.dds"
 local LEAF = Color3.fromRGB(70, 120, 50)
 local SAWDUST = Color3.fromRGB(196, 160, 112)
+-- How much dust each material throws up (plaster and stone a lot, wood mostly sawdust, a hedge a
+-- little earth, glass none). Sets the dust's colour mix and how big the cloud is.
+local DUSTY: { [string]: number } = { Stone = 1, Default = 1.1, Wood = 0.55, Chair = 0.5, Foliage = 0.15, Glass = 0 }
+local EARTH = Color3.fromRGB(112, 98, 72)
+
+-- One dust colour for everything that broke, weighted by how dusty each material is, and how much
+-- dust there is in all (0 = none, e.g. a bare window).
+local function dustOf(kind: string, color: Color3, mix: { [string]: Color3 }): (Color3, number)
+	local total, r, g, b = 0, 0, 0, 0
+	local function add(what: string, c: Color3)
+		local w = DUSTY[what] or 1
+		if what == "Wood" or what == "Chair" then
+			c = c:Lerp(SAWDUST, 0.5)
+		elseif what == "Foliage" then
+			c = c:Lerp(EARTH, 0.6)
+		end
+		total += w
+		r += c.R * w
+		g += c.G * w
+		b += c.B * w
+	end
+	add(kind, color)
+	for other, otherColor in mix do
+		if other ~= kind then
+			add(other, otherColor)
+		end
+	end
+	if total < 0.05 then
+		return color, 0
+	end
+	return Color3.new(r / total, g / total, b / total), math.min(total, 1.6)
+end
 local REACH = 250 -- studs from the camera; further away than this, skip the extras
 
 local function seq(a: number, b: number): NumberSequence
@@ -307,10 +339,18 @@ local function play(
 	local V = Config.Voxel
 	-- Bits fly out of the wall face, biased the way the body was going on a smash-through.
 	local dir = if through and velocity.Magnitude > 1 then velocity.Unit else normal
+	if not through and velocity.Magnitude > 1 then
+		-- A skimming dent sprays its dust on along the wall, the way the body was sliding.
+		local skim = velocity - normal * velocity:Dot(normal)
+		if skim.Magnitude > 1 then
+			local ratio = math.min(skim.Magnitude / math.max(-velocity:Dot(normal), 10), 1.5)
+			dir = (normal + skim.Unit * ratio * 0.6).Unit
+		end
+	end
 	local radius = if through then V.PunchRadius + V.PunchGrow * k else V.MinRadius + (V.MaxRadius - V.MinRadius) * k
 	-- The other materials smashed along with it (a window with its frame, the wall around a door):
 	-- each adds its own touch, lighter than the main one.
-	for other, otherColor in mix do
+	for other in mix do
 		if other == kind then
 			continue
 		end
@@ -320,10 +360,12 @@ local function play(
 			sawdust(at, dir, k * 0.6)
 		elseif other == "Foliage" then
 			leaves(at, dir, k * 0.6)
-		elseif kind == "Glass" or kind == "Foliage" then
-			-- Plaster or brick around a window or behind a hedge: its dust, which glass alone doesn't make.
-			PuffFx.blast(at, dir, normal, otherColor, k * 0.7, through, radius)
 		end
+	end
+	-- One dust blast for the lot, coloured and sized by what actually broke and how big the hole is.
+	local dust, amount = dustOf(kind, color, mix)
+	if amount > 0.1 then
+		PuffFx.blast(at, dir, normal, dust, k, through, radius, amount)
 	end
 	-- Dents get a light touch; the full set is saved for smashing right through.
 	if kind == "Glass" then
@@ -335,13 +377,11 @@ local function play(
 		leaves(at, if through then dir else normal, k)
 	elseif kind == "Wood" or kind == "Chair" then
 		sawdust(at, dir, k)
-		PuffFx.blast(at, dir, normal, SAWDUST, k, through, radius)
 		if kind == "Wood" and through then
 			crumble(at, normal, color, radius)
 			flash(at, normal, Color3.fromRGB(255, 225, 180), k)
 		end
 	else -- Stone, Default
-		PuffFx.blast(at, dir, normal, color, k, through, radius)
 		if through then
 			crumble(at, normal, color, radius)
 			sparks(at, dir, k)

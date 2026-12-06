@@ -235,12 +235,20 @@ function PuffFx.blast(
 	color: Color3,
 	k: number,
 	through: boolean,
-	hole: number
+	hole: number,
+	amount: number?
 )
+	-- How much dusty material broke (DestructionFx: plaster > stone > wood > hedge; 1 = a plain wall)
+	-- sets how many puffs; the hole's size sets how big they are.
+	local much = amount or 1
+	local scale = math.clamp(hole / 3, 0.6, 1.5)
 	local near = Surroundings.at(at + normal * 1)
 	local far = if through then Surroundings.at(at + dir * 2) else near
 	PuffFx.disturb(at, 14, 10 + 14 * k)
-	local dust = color:Lerp(Color3.fromRGB(205, 192, 170), 0.45) -- towards a warm dusty tan
+	-- Dust is the material's own colour, ground fine: a paler, greyer shade of it (red brick throws
+	-- up pinkish dust, white plaster near-white, wood sawdust tan).
+	local lum = color.R * 0.3 + color.G * 0.59 + color.B * 0.11
+	local dust = color:Lerp(Color3.new(lum, lum, lum), 0.3):Lerp(Color3.fromRGB(236, 230, 218), 0.25)
 	local shade = dust:Lerp(BLACK, 0.18)
 	local wall: Wall = { Point = at, Normal = normal, Hole = if through then hole else 0 }
 	local up = if math.abs(dir.Y) < 0.95 then dir:Cross(Vector3.yAxis).Unit else Vector3.xAxis
@@ -280,7 +288,7 @@ function PuffFx.blast(
 		end
 	end
 	local speed = (if through then 26 else 16) * (0.7 + 0.5 * k)
-	local size = (if through then 1.1 else 0.8) * (0.8 + 0.5 * k)
+	local size = (if through then 1.1 else 0.8) * (0.8 + 0.5 * k) * scale
 	-- A faint haze behind the puffs: the fine dust that hangs in the air, so the blast has depth and
 	-- doesn't look like a few balls floating in clean air.
 	local hazeAt = Instance.new("Attachment")
@@ -292,8 +300,8 @@ function PuffFx.blast(
 	haze.LightEmission = 0
 	haze.LightInfluence = 1
 	haze.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 3 + 3 * k),
-		NumberSequenceKeypoint.new(1, 9 + 7 * k),
+		NumberSequenceKeypoint.new(0, (3 + 3 * k) * scale),
+		NumberSequenceKeypoint.new(1, (9 + 7 * k) * scale),
 	})
 	haze.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 1),
@@ -312,11 +320,11 @@ function PuffFx.blast(
 	hazeAt.CFrame = CFrame.lookAt(hazeAt.Position, hazeAt.Position + dir)
 	haze.Enabled = false
 	haze.Parent = hazeAt
-	haze:Emit(math.floor(4 + 5 * k))
+	haze:Emit(math.floor((4 + 5 * k) * much))
 	Debris:AddItem(hazeAt, 4.5)
-	burst(far, at + dir * 0.8, dir, math.floor((if through then 9 else 5) + 5 * k), speed, size)
+	burst(far, at + dir * 0.8, dir, math.max(math.floor(((if through then 9 else 5) + 5 * k) * much), 2), speed, size)
 	if through then
-		burst(near, at + normal * 0.8, normal, math.floor(3 + 3 * k), speed * 0.5, size * 0.8)
+		burst(near, at + normal * 0.8, normal, math.floor((3 + 3 * k) * much), speed * 0.5, size * 0.8)
 	end
 	-- Ground skirt: a low roll of dust spreading out along the floor, tinted by the floor itself.
 	local c = far
@@ -329,7 +337,7 @@ function PuffFx.blast(
 		opts.Lift = if c.Indoor then 0.1 else 0.3
 		opts.Flat = 0.45
 		opts.Alpha = (opts.Alpha :: number) + 0.12
-		local n = math.floor((if c.Indoor then 6 else 4) + 3 * k)
+		local n = math.floor(((if c.Indoor then 6 else 4) + 3 * k) * much)
 		for i = 1, n do
 			local angle = (i / n) * math.pi * 2 + math.random() * 0.6
 			local out = Vector3.new(math.cos(angle), 0, math.sin(angle))

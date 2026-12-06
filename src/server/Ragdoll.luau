@@ -420,20 +420,21 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 	end
 end
 
--- Football spiral: steers the torso so the head points along the flight path and spins it around
--- that axis; the limbs trail on their sockets. Lets go on landing (ground just below while
+-- Flung facing the hit: steers the torso so the chest faces back the way the blow came from (hit in
+-- the face = thrown facing the hitter), head snapped back, flying back-first. It leans further onto
+-- its back as it falls. The limbs trail on their sockets. Lets go on landing (ground just below while
 -- falling), after `maxSeconds`, or when the ragdoll stops.
-function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
+function Ragdoll.flyFacing(character: Model, maxSeconds: number)
 	local state = saved[character]
 	local torso = character:FindFirstChild("UpperTorso") :: BasePart?
 	if not state or not torso then
 		return
 	end
 	local attachment = Instance.new("Attachment")
-	attachment.Name = "SpiralAttachment"
+	attachment.Name = "FacingAttachment"
 	attachment.Parent = torso
 	local align = Instance.new("AlignOrientation")
-	align.Name = "Spiral"
+	align.Name = "Facing"
 	align.Mode = Enum.OrientationAlignmentMode.OneAttachment
 	align.Attachment0 = attachment
 	align.RigidityEnabled = false
@@ -450,11 +451,13 @@ function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
 	params.FilterDescendantsInstances = { character }
 	params.CollisionGroup = Ragdoll.GROUP -- ignores flying chair pieces
 
-	-- Eases in: from however the body left the chair, it turns head-first and the spin builds up over
-	-- EASE seconds, instead of snapping round in the first frame. Lets go gently too.
+	-- Eases in over EASE seconds from however the body left the chair, instead of snapping round in
+	-- the first frame. Lets go gently too.
 	local EASE = 0.35
 	local start = torso.CFrame.Rotation
-	local angle = 0
+	local launch = torso.AssemblyLinearVelocity
+	local away = Vector3.new(launch.X, 0, launch.Z)
+	away = if away.Magnitude > 1 then away.Unit else -torso.CFrame.LookVector
 	local started = os.clock()
 	local conn
 	local function release()
@@ -464,7 +467,7 @@ function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
 			align:Destroy()
 		end)
 	end
-	conn = RunService.Heartbeat:Connect(function(dt)
+	conn = RunService.Heartbeat:Connect(function()
 		local elapsed = os.clock() - started
 		if saved[character] ~= state or not align.Parent then
 			conn:Disconnect()
@@ -485,11 +488,17 @@ function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
 		local blend = math.clamp(elapsed / EASE, 0, 1)
 		blend = blend * blend * (3 - 2 * blend) -- smoothstep
 		align.Responsiveness = 12 + 48 * blend
-		angle += rate * blend * dt
-		local up = velocity.Unit
-		local right = up:Cross(Vector3.yAxis)
-		right = if right.Magnitude > 0.05 then right.Unit else Vector3.xAxis
-		local target = CFrame.fromMatrix(Vector3.zero, right, up) * CFrame.Angles(0, angle, 0)
+		local flat = Vector3.new(velocity.X, 0, velocity.Z)
+		if flat.Magnitude > 2 then
+			away = flat.Unit -- the way it's being thrown (a wall can turn it)
+		end
+		-- Leaning back 35 degrees on the way up, onto its back (70) as it comes down.
+		local fall = math.clamp(-velocity.Y / math.max(velocity.Magnitude, 1), 0, 1)
+		local lean = math.rad(35 + 35 * fall)
+		local up = Vector3.yAxis * math.cos(lean) + away * math.sin(lean)
+		local chest = -away * math.cos(lean) + Vector3.yAxis * math.sin(lean)
+		-- A slight sway so it doesn't fly like a board.
+		local target = CFrame.lookAt(Vector3.zero, chest, up) * CFrame.Angles(0, 0, math.sin(elapsed * 5) * 0.12)
 		align.CFrame = start:Lerp(target, blend)
 	end)
 end

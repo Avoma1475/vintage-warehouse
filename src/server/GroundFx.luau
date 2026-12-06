@@ -12,6 +12,12 @@ local FxRemote: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForC
 
 local GroundFx = {}
 
+-- The body's head-to-feet axis right now (the hole it smashes takes this shape).
+local function bodyAxis(character: Model): Vector3?
+	local torso = character:FindFirstChild("UpperTorso")
+	return if torso and torso:IsA("BasePart") then torso.CFrame.UpVector else nil
+end
+
 -- The shockwave of a smash-through shoves loose debris already lying around (earlier rubble, chair
 -- pieces) away from the hole, so the scene reacts instead of just adding more on top. Bodies and
 -- anything anchored are left alone.
@@ -45,7 +51,7 @@ local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: num
 		local kind = VoxelBreak.kindOf(part)
 		local color = if part:IsA("BasePart") then part.Color else nil
 		if speed >= V.PunchSpeed or (glass and speed >= V.GlassPunchSpeed) then
-			local broke, mix = VoxelBreak.punch(part, at, normal, strength, velocity)
+			local broke, mix = VoxelBreak.punch(part, at, normal, strength, velocity, bodyAxis(character))
 			if broke then
 				scatter(character, at, strength)
 				Ragdoll.holdCourse(character, velocity * V.PunchKeep, V.HoldSeconds)
@@ -88,7 +94,7 @@ local function onApproach(
 	local strength = math.clamp((speed - V.MinSpeed) / 110, 0, 1)
 	local kind = VoxelBreak.kindOf(part)
 	local color = if part:IsA("BasePart") then part.Color else nil
-	local broke, mix = VoxelBreak.punch(part, at, normal, strength, velocity)
+	local broke, mix = VoxelBreak.punch(part, at, normal, strength, velocity, bodyAxis(character))
 	if broke then
 		scatter(character, at, strength)
 		FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color, mix)

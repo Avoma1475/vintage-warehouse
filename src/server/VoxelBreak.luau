@@ -131,13 +131,15 @@ end
 -- Breaks `part` where it was hit. strength 0..1 scales the dent; `velocity` (the body's, before
 -- impact) stretches the dent along a skimming hit and shifts it a little in that direction.
 -- `punch` breaks right through the block with a body-sized hole. Returns true if it broke anything.
+-- `body` (optional, punch only) = the body's head-to-feet axis, so the hole takes its shape.
 function VoxelBreak.hit(
 	part: Instance,
 	at: Vector3,
 	normal: Vector3,
 	strength: number,
 	velocity: Vector3?,
-	punch: boolean?
+	punch: boolean?,
+	body: Vector3?
 ): boolean
 	if not breakable(part) then
 		return false
@@ -208,7 +210,19 @@ function VoxelBreak.hit(
 			hitLocal += slideLocal * radius * 0.25 * (stretch - 1)
 		end
 	end
-	local boxRadius = radius * stretch
+	-- Smashed through by a body: the hole takes the body's shape, longer along its head-to-feet axis
+	-- as it lay flat against the wall (side-on = a tall gash, head-first = a round punch-out).
+	local bodyLocal = Vector3.zero
+	local bodyStretch = 1
+	if punch and body then
+		local b = frame:VectorToObjectSpace(body - normal * body:Dot(normal))
+		b -= slideLocal * b:Dot(slideLocal)
+		if b.Magnitude > 0.2 then
+			bodyStretch = 1 + 0.6 * b.Magnitude
+			bodyLocal = b.Unit
+		end
+	end
+	local boxRadius = radius * math.max(stretch, bodyStretch)
 
 	-- Hole box on the voxel grid (measured from the block's corner), clamped to the block.
 	local function snapLow(v: number, minimum: number): number
@@ -255,10 +269,20 @@ function VoxelBreak.hit(
 				local reach = radius * (0.55 + math.random() * 0.5)
 				-- How far into the wall this cube sits, measured from the hit surface.
 				local depth = -(center - hitLocal):Dot(normalLocal)
-				-- Distance with the slide direction squashed, so the dent is an oval along the slide.
+				-- Distance with the slide and body directions squashed, so the hole is an oval along them.
 				local offset = center - hitLocal
 				local along = offset:Dot(slideLocal)
-				local distance = math.sqrt(math.max(offset:Dot(offset) - along * along + (along / stretch) ^ 2, 0))
+				local lengthwise = offset:Dot(bodyLocal)
+				local distance = math.sqrt(
+					math.max(
+						offset:Dot(offset)
+							- along * along
+							- lengthwise * lengthwise
+							+ (along / stretch) ^ 2
+							+ (lengthwise / bodyStretch) ^ 2,
+						0
+					)
+				)
 				if distance > reach or depth > maxDepth then
 					slab(source, frame, cLo, cHi, rec)
 				elseif flung < V.MaxDebris * profile.Debris then
@@ -345,7 +369,8 @@ function VoxelBreak.punch(
 	at: Vector3,
 	normal: Vector3,
 	strength: number,
-	velocity: Vector3?
+	velocity: Vector3?,
+	body: Vector3?
 ): (boolean, { [string]: Color3 })
 	local V = Config.Voxel
 	local reach = (V.PunchRadius + V.PunchGrow * strength) * 1.8
@@ -360,7 +385,7 @@ function VoxelBreak.punch(
 	local function smash(part: Instance): boolean
 		local kind = VoxelBreak.kindOf(part)
 		local color = if part:IsA("BasePart") then part.Color else nil
-		if VoxelBreak.hit(part, at, normal, strength, velocity, true) then
+		if VoxelBreak.hit(part, at, normal, strength, velocity, true, body) then
 			if color and not mix[kind] then
 				mix[kind] = color
 			end

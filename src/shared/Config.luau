@@ -60,9 +60,9 @@ Config.LaunchSpeed = { MinOut = 95, MaxOut = 140, MinUp = 92, MaxUp = 120 }
 -- MAX: a LAUNCH with a full bar (Power or more) sends them REALLY far, about 650 studs (730 aimed at
 -- 45 degrees), usually into or over the buildings. Ragdoll = seconds before they're put back in their chair.
 Config.MaxLaunch = { Power = 0.96, Out = 325, Up = 195, Ragdoll = 6.5, ChairBreak = 70 }
--- LAUNCH bodies spiral head-first like a thrown football (rad/s around the flight path) until
--- they land or MaxSeconds pass.
-Config.Spiral = { Rate = 16, MaxSeconds = 3 }
+-- LAUNCH bodies fly back-first, facing whoever hit them (chest toward the blow), until they land or
+-- MaxSeconds pass.
+Config.Flight = { MaxSeconds = 3 }
 -- Before the power meter the attacker aims the hit: Yaw = degrees left/right of straight back,
 -- Pitch = launch height angle. Unaimed hits use each tier's natural angle.
 Config.Aim = {

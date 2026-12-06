@@ -877,8 +877,8 @@ function Station:Swing(winner: Contestant, loser: Contestant): (boolean, boolean
 		loser.Seat.Disabled = true
 		Ragdoll.start(loser.Character, velocity, spin)
 		if tier.Id == "Launch" then
-			-- Spiral through the air head-first like a thrown football.
-			Ragdoll.spiral(loser.Character, Config.Spiral.Rate, Config.Spiral.MaxSeconds)
+			-- Flies back facing the hitter (chest toward where the blow came from).
+			Ragdoll.flyFacing(loser.Character, Config.Flight.MaxSeconds)
 		end
 		-- A player's own client runs their humanoid state; tell it to go limp too, or it stays stuck
 		-- in its old "seated" state and freezes in a sitting pose when it gets the body back.
@@ -1106,7 +1106,7 @@ function Station:FinalHit(winner: Contestant, loser: Contestant): boolean
 	self.Unseated[loser] = true
 	loser.Seat.Disabled = true
 	Ragdoll.start(loser.Character, velocity)
-	Ragdoll.spiral(loser.Character, Config.Spiral.Rate, Config.Spiral.MaxSeconds)
+	Ragdoll.flyFacing(loser.Character, Config.Flight.MaxSeconds)
 	self:Send(loser, "Ragdoll", { active = true })
 	self:BreakChair(loser, away, Config.MaxLaunch.ChairBreak)
 	local waited = self:Wait(Config.MaxLaunch.Ragdoll)

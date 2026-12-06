@@ -163,7 +163,8 @@ local function chips(
 	material: Enum.Material,
 	lift: number,
 	chance: number,
-	life: number
+	life: number,
+	shape: ((Vector3) -> number)?
 )
 	local plane1 = tangent(n)
 	local plane2 = n:Cross(plane1)
@@ -173,7 +174,7 @@ local function chips(
 		end
 		local angle = (i / count) * math.pi * 2 + (math.random() - 0.5) * 0.4
 		local out = plane1 * math.cos(angle) + plane2 * math.sin(angle)
-		local r = r0 + math.random() * (r1 - r0)
+		local r = (r0 + math.random() * (r1 - r0)) * (if shape then shape(out) else 1)
 		local hit = onWall(center + out * r, n)
 		if not hit then
 			continue
@@ -254,7 +255,8 @@ local function impact(
 	through: boolean,
 	n: Vector3,
 	velocity: Vector3,
-	color: Color3
+	color: Color3,
+	character: Instance?
 )
 	local map = workspace:FindFirstChild("Map")
 	if not map then
@@ -286,6 +288,36 @@ local function impact(
 		radius *= 1.25 -- glass profile breaks a wider hole
 	end
 	local edge = radius * (if through then 0.95 else 0.7)
+	-- The same oval the server carved: stretched along a skimming hit, and on a smash-through along the
+	-- body's length as it lay against the wall. So the marks trace how the body actually went through.
+	local slide, stretch = Vector3.zero, 1
+	if velocity.Magnitude > 1 then
+		local into = math.max(-velocity:Dot(n), 1)
+		local skim = velocity - n * velocity:Dot(n)
+		if skim.Magnitude > 1 then
+			slide = skim.Unit
+			stretch = 1 + math.clamp((skim.Magnitude / into - 0.4) / 2.5, 0, 0.8)
+		end
+	end
+	local lengthAxis, lengthStretch = Vector3.zero, 1
+	local torso = if through and character then character:FindFirstChild("UpperTorso") else nil
+	if torso and torso:IsA("BasePart") then
+		local b = torso.CFrame.UpVector
+		b -= n * b:Dot(n)
+		b -= slide * b:Dot(slide)
+		if b.Magnitude > 0.2 then
+			lengthStretch = 1 + 0.6 * b.Magnitude
+			lengthAxis = b.Unit
+		end
+	end
+	at += slide * radius * 0.25 * (stretch - 1)
+	-- How far the hole reaches in direction `out` (1 = round).
+	local function shape(out: Vector3): number
+		local a, c = out:Dot(slide), out:Dot(lengthAxis)
+		return 1 / math.sqrt(math.max((a / stretch) ^ 2 + (c / lengthStretch) ^ 2 + 1 - a * a - c * c, 0.05))
+	end
+	-- 0-1: how much the body was skimming along the wall.
+	local skimming = (stretch - 1) / 0.8
 	-- What the wall looks like right next to the hole (for chip colours and material).
 	local plane1 = tangent(n)
 	local plane2 = n:Cross(plane1)
@@ -306,10 +338,27 @@ local function impact(
 	for i = 1, count do
 		local angle = (i / count) * math.pi * 2 + (math.random() - 0.5) * 0.5
 		local out = plane1 * math.cos(angle) + plane2 * math.sin(angle)
-		local start = onWall(at + out * edge, n)
+		local reachOut = shape(out)
+		local start = onWall(at + out * edge * reachOut, n)
 		if start then
-			local length = radius * (0.6 + math.random() * 0.9) + 1.5 + 3 * k
+			-- Cracks run on further the way the body was going, and shorter back where it came from.
+			local ahead = out:Dot(slide) * skimming
+			local length = (radius * (0.6 + math.random() * 0.9) + 1.5 + 3 * k)
+				* math.sqrt(reachOut)
+				* (1 + 1.2 * math.max(ahead, 0) - 0.4 * math.max(-ahead, 0))
 			radials[i] = crack(at, start.Position, out, n, length, width, lineColor, lineAlpha, life, not glass)
+		end
+	end
+	-- A skimming body drags a fan of extra cracks out ahead of the hole, the way it was going.
+	if skimming > 0.15 then
+		local across = n:Cross(slide)
+		for _ = 1, math.floor(2 + 4 * skimming) do
+			local out = (slide + across * (math.random() - 0.5) * 0.9).Unit
+			local start = onWall(at + out * edge * shape(out), n)
+			if start then
+				local length = (radius + 2 + 3 * k) * (1 + skimming) * (0.6 + math.random() * 0.6)
+				crack(at, start.Position, out, n, length, width * 0.8, lineColor, lineAlpha, life, not glass)
+			end
 		end
 	end
 
@@ -340,7 +389,8 @@ local function impact(
 			material,
 			0.05,
 			0.9,
-			life
+			life,
+			shape
 		)
 		chips(
 			at,
@@ -352,7 +402,8 @@ local function impact(
 			material,
 			0.04,
 			0.55,
-			life
+			life,
+			shape
 		)
 	end
 
@@ -467,52 +518,50 @@ local function shatter(
 end
 
 function WallImpactFx.start()
-	Fx.OnClientEvent:Connect(
-		function(kind: string, _character, at, material, strength, through, normal, velocity, color)
-			if kind == "Shatter" then
-				-- ("Shatter", paneCFrame, paneSize, colour, transparency, impact point, velocity, strength)
-				local pane, size, tint, alpha, point, push, k =
-					_character, at, material, strength, through, normal, velocity
-				if
-					typeof(pane) == "CFrame"
-					and typeof(size) == "Vector3"
-					and typeof(tint) == "Color3"
-					and typeof(point) == "Vector3"
-					and typeof(push) == "Vector3"
-					and (workspace.CurrentCamera.CFrame.Position - point).Magnitude < REACH
-				then
-					shatter(
-						pane,
-						size,
-						tint,
-						if type(alpha) == "number" then alpha else 0.4,
-						point,
-						push,
-						if type(k) == "number" then math.clamp(k, 0, 1) else 0.5
-					)
-				end
-				return
+	Fx.OnClientEvent:Connect(function(kind: string, character, at, material, strength, through, normal, velocity, color)
+		if kind == "Shatter" then
+			-- ("Shatter", paneCFrame, paneSize, colour, transparency, impact point, velocity, strength)
+			local pane, size, tint, alpha, point, push, k = character, at, material, strength, through, normal, velocity
+			if
+				typeof(pane) == "CFrame"
+				and typeof(size) == "Vector3"
+				and typeof(tint) == "Color3"
+				and typeof(point) == "Vector3"
+				and typeof(push) == "Vector3"
+				and (workspace.CurrentCamera.CFrame.Position - point).Magnitude < REACH
+			then
+				shatter(
+					pane,
+					size,
+					tint,
+					if type(alpha) == "number" then alpha else 0.4,
+					point,
+					push,
+					if type(k) == "number" then math.clamp(k, 0, 1) else 0.5
+				)
 			end
-			if kind ~= "Break" or typeof(at) ~= "Vector3" or typeof(normal) ~= "Vector3" then
-				return
-			end
-			if material == "Foliage" or material == "Chair" or material == "Glass" then
-				return -- hedges and chairs don't crater; glass shatters whole instead (shatter above)
-			end
-			if (workspace.CurrentCamera.CFrame.Position - at).Magnitude > REACH or not fresh(at) then
-				return
-			end
-			impact(
-				at,
-				material,
-				if type(strength) == "number" then math.clamp(strength, 0, 1) else 0.5,
-				through == true,
-				normal.Unit,
-				if typeof(velocity) == "Vector3" then velocity else Vector3.zero,
-				if typeof(color) == "Color3" then color else Color3.fromRGB(180, 172, 162)
-			)
+			return
 		end
-	)
+		if kind ~= "Break" or typeof(at) ~= "Vector3" or typeof(normal) ~= "Vector3" then
+			return
+		end
+		if material == "Foliage" or material == "Chair" or material == "Glass" then
+			return -- hedges and chairs don't crater; glass shatters whole instead (shatter above)
+		end
+		if (workspace.CurrentCamera.CFrame.Position - at).Magnitude > REACH or not fresh(at) then
+			return
+		end
+		impact(
+			at,
+			material,
+			if type(strength) == "number" then math.clamp(strength, 0, 1) else 0.5,
+			through == true,
+			normal.Unit,
+			if typeof(velocity) == "Vector3" then velocity else Vector3.zero,
+			if typeof(color) == "Color3" then color else Color3.fromRGB(180, 172, 162),
+			character
+		)
+	end)
 end
 
 return WallImpactFx
