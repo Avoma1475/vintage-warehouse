@@ -352,14 +352,22 @@ local function disc(
 	shine: number,
 	surface: BasePart?
 )
-	return make({
+	-- Fresh blood is bright and wet; it darkens and loses its shine as it dries.
+	local wet = color:Lerp(Color3.fromRGB(205, 18, 22), 0.35)
+	local part = make({
 		Shape = Enum.PartType.Cylinder,
 		Material = Enum.Material.SmoothPlastic,
-		Reflectance = shine,
-		Color = color,
+		Reflectance = math.max(shine, 0.12),
+		Color = wet,
 		Size = Vector3.new(0.03, diameter, diameter),
 		CFrame = flat(at + normal * lift, normal, math.random() * math.pi * 2),
 	}, GORE.SplatSeconds + math.random() * 4, surface)
+	TweenService:Create(
+		part,
+		TweenInfo.new(4 + math.random() * 4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{ Color = color:Lerp(Color3.fromRGB(40, 4, 6), 0.35), Reflectance = shine * 0.5 }
+	):Play()
+	return part
 end
 
 -- How far a drip can run straight down a wall from `at` before the wall ends or turns.
@@ -442,6 +450,25 @@ local function splat(surface: Surface, size: number, glance: number?, slide: Vec
 				profile.Shine,
 				surface.Part
 			)
+		end
+	end
+	-- Tiny satellite drops flicked out around a big splat, so it isn't a clean round puddle.
+	if size > 0.9 then
+		for _ = 1, math.random(3, 6) do
+			local angle = math.random() * math.pi * 2
+			local dir = plane1 * math.cos(angle) + plane2 * math.sin(angle)
+			local p = at + dir * size * (0.6 + math.random() * 0.7)
+			if supported(p, at, n) then
+				disc(
+					p,
+					n,
+					size * (0.05 + math.random() * 0.1),
+					bloodColor(math.random(1, 3), surface.Kind),
+					0.026,
+					profile.Shine,
+					surface.Part
+				)
+			end
 		end
 	end
 	-- Teardrop tail for glancing hits.
@@ -531,6 +558,7 @@ function addDrop(start: Vector3, velocity: Vector3, size: number)
 		Part = make({
 			Material = Enum.Material.SmoothPlastic,
 			Color = BLOOD[math.random(1, 2)],
+			Reflectance = 0.15,
 			Size = Vector3.new(size, size, size),
 			Position = start,
 		}, 3),
@@ -546,6 +574,8 @@ local function spray(surface: Surface, incoming: Vector3, count: number, k: numb
 	local plane1 = tangent(n)
 	local plane2 = n:Cross(plane1)
 	local carry = (incoming - n * incoming:Dot(n)) * 0.25 -- some of the body's slide carries into it
+	-- A fine red mist hanging for a moment where the blood bursts out.
+	burst(at + n * 0.4, BLOOD[1], math.floor(4 + 10 * k), 6 + 8 * k, 0.5 + 0.5 * k)
 	for _ = 1, count do
 		local angle = math.random() * math.pi * 2
 		local radial = plane1 * math.cos(angle) + plane2 * math.sin(angle)
@@ -560,7 +590,7 @@ local function spray(surface: Surface, incoming: Vector3, count: number, k: numb
 			speed = (10 + math.random() * 26) * (0.6 + k)
 			start = at + n * 0.5
 		end
-		addDrop(start, dir * speed + carry, 0.12 + math.random() * 0.2)
+		addDrop(start, dir * speed + carry, 0.06 + math.random() ^ 2 * 0.3) -- mostly fine drops, a few fat ones
 	end
 end
 

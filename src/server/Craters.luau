@@ -22,7 +22,7 @@ local SOIL = {
 	[Enum.Material.Snow] = true,
 }
 
-type Crater = { Center: Vector3, Radius: number, Expires: number, Done: { [Model]: boolean } }
+type Crater = { Center: Vector3, Radius: number, Expires: number, Done: { [Model]: boolean }, Rim: { BasePart } }
 local craters: { Crater } = {}
 
 local groundParams = RaycastParams.new()
@@ -65,6 +65,41 @@ local function diggable(at: Vector3, radius: number): boolean
 	return true
 end
 
+-- Invisible collidable lip around a crater, so a body that lands back in it is held by the rim and lies
+-- in the hole instead of skidding over the flat lawn. Ragdolls ignore it for a moment (the body that
+-- dug the crater is still inside it), then it turns solid.
+local RIM_SEGMENTS = 12
+local function buildRim(center: Vector3, radius: number, k: number): { BasePart }
+	local height = 0.7 + 0.9 * k
+	local ringR = radius * 0.82
+	local chord = 2 * ringR * math.tan(math.pi / RIM_SEGMENTS) * 1.15
+	local parts = {}
+	for i = 1, RIM_SEGMENTS do
+		local angle = (i / RIM_SEGMENTS) * math.pi * 2
+		local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		local at = center + out * ringR + Vector3.yAxis * (height / 2 - 0.15)
+		local part = Instance.new("Part")
+		part.Name = "CraterRim"
+		part.Anchored = true
+		part.CanQuery = false
+		part.CanTouch = false
+		part.Transparency = 1
+		part.Size = Vector3.new(chord, height, 1)
+		part.CFrame = CFrame.lookAt(at, at + out)
+		part.CollisionGroup = Ragdoll.PASS_GROUP
+		part.Parent = workspace
+		table.insert(parts, part)
+	end
+	task.delay(0.6, function()
+		for _, part in parts do
+			if part.Parent then
+				part.CollisionGroup = "Default"
+			end
+		end
+	end)
+	return parts
+end
+
 -- A ragdoll slammed into the ground. Called by GroundFx for every slam on a floor-like surface.
 function Craters.slam(character: Model, at: Vector3, speed: number, velocity: Vector3)
 	local C = Config.Craters
@@ -81,6 +116,7 @@ function Craters.slam(character: Model, at: Vector3, speed: number, velocity: Ve
 		Radius = radius,
 		Expires = os.clock() + Config.Gore.GougeSeconds,
 		Done = { [character] = true }, -- it's already bursting out of this one
+		Rim = buildRim(at, radius, k),
 	})
 	-- Blow-out: keep the forward speed, bounce up out of the hole, tumble over.
 	local forward = flat(velocity)
@@ -92,10 +128,13 @@ function Craters.slam(character: Model, at: Vector3, speed: number, velocity: Ve
 end
 
 -- Rim ramps: any limp body sliding outward across a crater's rim gets kicked up off it.
-local function step()
+local function step(dt: number)
 	local now = os.clock()
 	for i = #craters, 1, -1 do
 		if now > craters[i].Expires then
+			for _, part in craters[i].Rim do
+				part:Destroy()
+			end
 			table.remove(craters, i)
 		end
 	end
@@ -111,6 +150,22 @@ local function step()
 		local velocity = Ragdoll.velocityOf(character) or torso.AssemblyLinearVelocity -- whole body, not the flailing torso
 		local forward = flat(velocity)
 		if forward.Magnitude < C.RimMinSpeed then
+			-- Slow and low inside a crater: it rolls down to the middle and lies there.
+			for _, crater in craters do
+				local toCenter = flat(crater.Center - torso.Position)
+				local d = toCenter.Magnitude
+				if
+					d < crater.Radius * 0.8
+					and d > 0.4
+					and math.abs(torso.Position.Y - crater.Center.Y) < C.RimHeight
+				then
+					local motion = Ragdoll.velocityOf(character)
+					if motion and motion.Y < 6 then
+						Ragdoll.nudge(character, toCenter.Unit * C.SettlePull * math.min(d / crater.Radius, 1) * dt)
+					end
+					break
+				end
+			end
 			continue
 		end
 		for _, crater in craters do

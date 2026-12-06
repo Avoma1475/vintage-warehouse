@@ -241,7 +241,7 @@ function PuffFx.blast(
 	-- How much dusty material broke (DestructionFx: plaster > stone > wood > hedge; 1 = a plain wall)
 	-- sets how many puffs; the hole's size sets how big they are.
 	local much = amount or 1
-	local scale = math.clamp(hole / 3, 0.6, 1.5)
+	local scale = math.clamp(hole / 3, 0.6, 1.5) * (0.55 + 0.45 * math.min(much, 1))
 	local near = Surroundings.at(at + normal * 1)
 	local far = if through then Surroundings.at(at + dir * 2) else near
 	PuffFx.disturb(at, 14, 10 + 14 * k)

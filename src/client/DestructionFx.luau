@@ -363,7 +363,11 @@ local function play(
 		end
 	end
 	-- One dust blast for the lot, coloured and sized by what actually broke and how big the hole is.
+	-- How much dust follows the force of the blow: a light hit throws none, a hard one a big cloud, and
+	-- a chair needs a real smash before it gives any.
 	local dust, amount = dustOf(kind, color, mix)
+	local force = if kind == "Chair" then (k - 0.4) / 0.6 else (k - 0.05) / 0.5
+	amount *= math.clamp(force, 0, 1.4)
 	if amount > 0.1 then
 		PuffFx.blast(at, dir, normal, dust, k, through, radius, amount)
 	end
@@ -376,7 +380,9 @@ local function play(
 	elseif kind == "Foliage" then
 		leaves(at, if through then dir else normal, k)
 	elseif kind == "Wood" or kind == "Chair" then
-		sawdust(at, dir, k)
+		if kind ~= "Chair" or k > 0.4 then
+			sawdust(at, dir, k)
+		end
 		if kind == "Wood" and through then
 			crumble(at, normal, color, radius)
 			flash(at, normal, Color3.fromRGB(255, 225, 180), k)

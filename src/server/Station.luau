@@ -509,13 +509,17 @@ function Station:BreakSeat(seat: Seat, away: Vector3, force: number)
 	end
 	self.BrokenChairs[chair] = state
 	seat.Disabled = true -- nobody can sit in the wreck
-	puff(seat.Position, Color3.fromRGB(196, 150, 104), 22)
+	-- Splinters only for a hit hard enough to throw up dust: a light slap breaks the chair quietly.
+	local dust = math.clamp((force - Config.ChairDust.MinForce) / (70 - Config.ChairDust.MinForce), 0, 1)
+	if dust > 0 then
+		puff(seat.Position, Color3.fromRGB(196, 150, 104), math.floor(4 + 20 * dust))
+	end
 	FxRemote:FireAllClients(
 		"Break",
 		nil,
 		seat.Position,
 		"Chair",
-		math.clamp(force / 40, 0, 1),
+		math.clamp(force / 70, 0, 1),
 		false,
 		Vector3.yAxis,
 		away * force
@@ -859,7 +863,8 @@ function Station:Swing(winner: Contestant, loser: Contestant): (boolean, boolean
 		return false, false
 	end
 
-	if tuning.Ragdoll then
+	-- Infinite-hits dev mode is just slapping: no launch, no roll, no chair or ground damage.
+	if tuning.Ragdoll and not DevTools.InfiniteHits then
 		local velocity, spin
 		if isMax then
 			velocity = aimed(Config.MaxLaunch.Out, Config.MaxLaunch.Up)

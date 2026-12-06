@@ -98,6 +98,7 @@ Config.Craters = {
 	HoldSeconds = 0.15, -- held on the blow-out line this long so dragging limbs can't slow it
 	RimLift = 0.35, -- share of a sliding body's forward speed turned into lift off a crater's rim
 	RimMinSpeed = 14, -- studs/s sliding speed needed to kick off a rim
+	SettlePull = 22, -- studs/s per second: how hard a slow body is drawn to the middle of the crater it lies in
 	RimHeight = 3.5, -- studs above/below the crater a torso can be and still count as in it
 }
 -- Voxel destruction where a body slams into a wall (house, hedges, any plain block in the map).
@@ -105,11 +106,11 @@ Config.Craters = {
 Config.Voxel = {
 	MinSpeed = 35, -- studs/s into the wall to break it
 	Size = 1,
-	MinRadius = 1.2,
-	MaxRadius = 2.6,
-	MinDepth = 0.6,
-	MaxDepth = 1.6,
-	MaxDebris = 10, -- chunks that fly off per hit (the rest of the knocked-out ones just vanish)
+	MinRadius = 1.6,
+	MaxRadius = 3.4,
+	MinDepth = 1.4,
+	MaxDepth = 3.6,
+	MaxDebris = 16, -- chunks that fly off per hit (the rest of the knocked-out ones just vanish)
 	PunchVoxel = 2, -- chunk size when a body smashes through: bold, jagged holes you can see through
 	RestoreSeconds = 20, -- a wall repairs itself this long after its last hit
 	-- Thrown through: at PunchSpeed (or GlassPunchSpeed for windows) the body smashes a hole right
@@ -142,6 +143,8 @@ Config.KnockSpeed = { Out = 38, Up = 27 }
 -- Ragdolling hits smash the loser's chair; pieces fly back at about this speed (studs/s).
 -- The chair rebuilds itself before the loser is put back in it.
 Config.ChairBreak = { Hard = 22, Launch = 38 }
+-- A chair only throws up dust when its break force passes MinForce (a light slap breaks it with none).
+Config.ChairDust = { MinForce = 30 }
 -- A flying ragdoll that crashes into someone else (or their chair) knocks them down too: they go
 -- limp, their chair breaks, and after Seconds they're put back where they were (in the chair, or on
 -- the spot they were standing). Push = share of the flyer's speed passed on, plus a little lift.

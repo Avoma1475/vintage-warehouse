@@ -359,6 +359,52 @@ function VoxelBreak.hit(
 	return true
 end
 
+-- Should a hit at `normal` also break this other block (a pier, a beam, a ledge standing proud of the
+-- wall)? It must be thin along the hit direction and face it, but unlike the wall itself it may be a
+-- long bar: only floors and ceilings (wide flat slabs) are spared, so bodies don't drop through storeys.
+local function alsoBreaks(part: BasePart, normal: Vector3): boolean
+	local n = part.CFrame:VectorToObjectSpace(normal)
+	local size = part.Size
+	local ax, ay, az = math.abs(n.X), math.abs(n.Y), math.abs(n.Z)
+	if math.max(ax, ay, az) < 0.8 then
+		return false
+	end
+	local thickness = if ax >= ay and ax >= az then size.X elseif ay >= az then size.Y else size.Z
+	if thickness > 3 then
+		return false
+	end
+	-- A floor/ceiling: its thinnest side is vertical and it is wide in both directions.
+	local smallest = math.min(size.X, size.Y, size.Z)
+	local middle = size.X + size.Y + size.Z - smallest - math.max(size.X, size.Y, size.Z)
+	local up = part.CFrame:VectorToObjectSpace(Vector3.yAxis)
+	local thinAxisUp = if smallest == size.X
+		then math.abs(up.X)
+		elseif smallest == size.Y then math.abs(up.Y)
+		else math.abs(up.Z)
+	return not (thinAxisUp > 0.8 and middle > 4)
+end
+
+-- A smaller hit that isn't strong enough to punch through still chews the thin things around it
+-- (beams, piers) that stand in the dent, not just the block that was struck.
+function VoxelBreak.dent(first: Instance, at: Vector3, normal: Vector3, strength: number, velocity: Vector3?): boolean
+	local V = Config.Voxel
+	local broke = VoxelBreak.hit(first, at, normal, strength, velocity)
+	local map = workspace:FindFirstChild("Map")
+	if not map then
+		return broke
+	end
+	local params = OverlapParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = { map }
+	local reach = (V.MinRadius + (V.MaxRadius - V.MinRadius) * strength) * 1.2
+	for _, part in workspace:GetPartBoundsInRadius(at, reach, params) do
+		if part ~= first and part:IsA("Part") and breakable(part) and alsoBreaks(part, normal) then
+			broke = VoxelBreak.hit(part, at, normal, strength, velocity) or broke
+		end
+	end
+	return broke
+end
+
 -- A body hitting a wall hard enough goes straight through: every wall-like block around the impact
 -- (thin along the hit direction - wall bands, glass, piers, partitions) gets a hole through its full
 -- thickness. Floors and ceilings are left alone so bodies don't drop through storeys.
@@ -395,17 +441,8 @@ function VoxelBreak.punch(
 	end
 	local broke = smash(first)
 	for _, part in workspace:GetPartBoundsInRadius(at, reach, params) do
-		if part ~= first and part:IsA("Part") and breakable(part) then
-			local n = part.CFrame:VectorToObjectSpace(normal)
-			local size = part.Size
-			local ax, ay, az = math.abs(n.X), math.abs(n.Y), math.abs(n.Z)
-			-- Thickness along the hit direction must be the block's smallest side.
-			local thickness = if ax >= ay and ax >= az then size.X elseif ay >= az then size.Y else size.Z
-			local aligned = math.max(ax, ay, az) > 0.8
-			local thinnest = thickness <= math.min(size.X, size.Y, size.Z) + 0.01
-			if aligned and thinnest and thickness <= 3 then
-				broke = smash(part) or broke
-			end
+		if part ~= first and part:IsA("Part") and breakable(part) and alsoBreaks(part, normal) then
+			broke = smash(part) or broke
 		end
 	end
 	-- For a moment the broken edges don't collide with ragdolls, so the body sails through cleanly

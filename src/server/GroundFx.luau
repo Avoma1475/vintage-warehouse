@@ -58,7 +58,7 @@ local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: num
 				FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color, mix)
 			end
 		elseif speed >= V.MinSpeed then
-			if VoxelBreak.hit(part, at, normal, strength, velocity) then
+			if VoxelBreak.dent(part, at, normal, strength, velocity) then
 				FxRemote:FireAllClients("Break", character, at, kind, strength, false, normal, velocity, color)
 			end
 		end

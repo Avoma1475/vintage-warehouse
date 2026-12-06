@@ -47,11 +47,13 @@ local LIMITS: { [string]: { number } } = {
 	LeftAnkle = { 30, 10 },
 	RightAnkle = { 30, 10 },
 }
-local FRICTION = 6
+local FRICTION = 1.5 -- low, so limbs swing freely in the air (the grippy limb physics handles the ground)
 
 -- The pan hits the head, so the head leads and the extremities trail behind (a whip, not a plank).
 -- WHIP_AMOUNT scales how much of that spread is applied at launch (1 = all of it).
-local WHIP_AMOUNT = 0.35
+local WHIP_AMOUNT = 0.6
+-- Limb flail while flying: rad/s per second of random-phase swing added to arms, legs and head.
+local FLAIL = 120
 local WHIP: { [string]: number } = {
 	Head = 1.25,
 	UpperTorso = 1.12,
@@ -148,6 +150,14 @@ end
 local function nudge(motion: Motion, delta: Vector3)
 	for _, root in motion.Roots do
 		root.AssemblyLinearVelocity += delta
+	end
+end
+
+-- Adds `delta` to the whole limp body's velocity.
+function Ragdoll.nudge(character: Model, delta: Vector3)
+	local motion = saved[character] and motionOf(character)
+	if motion then
+		nudge(motion, delta)
 	end
 end
 
@@ -439,8 +449,8 @@ function Ragdoll.flyFacing(character: Model, maxSeconds: number)
 	align.Attachment0 = attachment
 	align.RigidityEnabled = false
 	align.MaxTorque = math.huge
-	align.MaxAngularVelocity = 45 -- capped, so it can never snap round in one frame
-	align.Responsiveness = 12
+	align.MaxAngularVelocity = 18 -- capped, so it can never snap round in one frame, and the body can still tumble a little
+	align.Responsiveness = 5
 	align.CFrame = torso.CFrame
 	align.Parent = torso
 	table.insert(state.Made, align)
@@ -458,6 +468,12 @@ function Ragdoll.flyFacing(character: Model, maxSeconds: number)
 	local launch = torso.AssemblyLinearVelocity
 	local away = Vector3.new(launch.X, 0, launch.Z)
 	away = if away.Magnitude > 1 then away.Unit else -torso.CFrame.LookVector
+	local flail = {}
+	for _, part in character:GetChildren() do
+		if part:IsA("BasePart") and (part.Name:find("Arm") or part.Name:find("Leg") or part.Name == "Head") then
+			table.insert(flail, { Part = part, Phase = math.random() * 6.28 })
+		end
+	end
 	local started = os.clock()
 	local conn
 	local function release()
@@ -467,7 +483,7 @@ function Ragdoll.flyFacing(character: Model, maxSeconds: number)
 			align:Destroy()
 		end)
 	end
-	conn = RunService.Heartbeat:Connect(function()
+	conn = RunService.Heartbeat:Connect(function(dt)
 		local elapsed = os.clock() - started
 		if saved[character] ~= state or not align.Parent then
 			conn:Disconnect()
@@ -487,7 +503,7 @@ function Ragdoll.flyFacing(character: Model, maxSeconds: number)
 		end
 		local blend = math.clamp(elapsed / EASE, 0, 1)
 		blend = blend * blend * (3 - 2 * blend) -- smoothstep
-		align.Responsiveness = 12 + 48 * blend
+		align.Responsiveness = 5 + 10 * blend -- a soft pull toward the pose, not a rigid hold
 		local flat = Vector3.new(velocity.X, 0, velocity.Z)
 		if flat.Magnitude > 2 then
 			away = flat.Unit -- the way it's being thrown (a wall can turn it)
@@ -498,8 +514,17 @@ function Ragdoll.flyFacing(character: Model, maxSeconds: number)
 		local up = Vector3.yAxis * math.cos(lean) + away * math.sin(lean)
 		local chest = -away * math.cos(lean) + Vector3.yAxis * math.sin(lean)
 		-- A slight sway so it doesn't fly like a board.
-		local target = CFrame.lookAt(Vector3.zero, chest, up) * CFrame.Angles(0, 0, math.sin(elapsed * 5) * 0.12)
+		local target = CFrame.lookAt(Vector3.zero, chest, up) * CFrame.Angles(0, 0, math.sin(elapsed * 5) * 0.2)
 		align.CFrame = start:Lerp(target, blend)
+		-- Limbs flail in the wind: each swings on its own beat, so the body flops instead of flying as a plank.
+		for _, limb in flail do
+			local p = limb.Phase
+			limb.Part.AssemblyAngularVelocity += Vector3.new(
+				math.sin(elapsed * 9 + p),
+				math.cos(elapsed * 7 + p * 1.7),
+				math.sin(elapsed * 8 + p * 2.3)
+			) * (FLAIL * dt)
+		end
 	end)
 end
 
