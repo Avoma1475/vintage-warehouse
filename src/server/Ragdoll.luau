@@ -19,7 +19,17 @@ Ragdoll.DEBRIS_GROUP = "ChairDebris"
 Ragdoll.PASS_GROUP = "WallPass"
 -- Smashed wall chunks: light, and they DO collide with ragdolls, so a body ploughs them out of the way.
 Ragdoll.RUBBLE_GROUP = "Rubble"
-for _, group in { Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP, Ragdoll.PASS_GROUP, Ragdoll.RUBBLE_GROUP } do
+-- Invisible crater rims: solid to limp bodies only, so walking players never snag on them.
+Ragdoll.RIM_GROUP = "CraterRim"
+for _, group in
+	{
+		Ragdoll.GROUP,
+		Ragdoll.DEBRIS_GROUP,
+		Ragdoll.PASS_GROUP,
+		Ragdoll.RUBBLE_GROUP,
+		Ragdoll.RIM_GROUP,
+	}
+do
 	if not PhysicsService:IsCollisionGroupRegistered(group) then
 		PhysicsService:RegisterCollisionGroup(group)
 	end
@@ -31,6 +41,9 @@ PhysicsService:CollisionGroupSetCollidable(Ragdoll.GROUP, Ragdoll.PASS_GROUP, fa
 -- Rubble spawns overlapping itself and the chair pieces; keep those apart so nothing explodes.
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.RUBBLE_GROUP, Ragdoll.RUBBLE_GROUP, false)
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.RUBBLE_GROUP, Ragdoll.DEBRIS_GROUP, false)
+for _, other in { "Default", Ragdoll.DEBRIS_GROUP, Ragdoll.PASS_GROUP, Ragdoll.RUBBLE_GROUP, Ragdoll.RIM_GROUP } do
+	PhysicsService:CollisionGroupSetCollidable(Ragdoll.RIM_GROUP, other, false)
+end
 
 -- [joint name] = { cone degrees, twist degrees }
 local LIMITS: { [string]: { number } } = {

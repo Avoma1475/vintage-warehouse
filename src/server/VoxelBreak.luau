@@ -388,19 +388,29 @@ end
 -- (beams, piers) that stand in the dent, not just the block that was struck.
 function VoxelBreak.dent(first: Instance, at: Vector3, normal: Vector3, strength: number, velocity: Vector3?): boolean
 	local V = Config.Voxel
-	local broke = VoxelBreak.hit(first, at, normal, strength, velocity)
+	-- The neighbours are picked before the hit: afterwards the wall's own fresh slabs would qualify too.
+	local others = {}
 	local map = workspace:FindFirstChild("Map")
-	if not map then
-		return broke
-	end
-	local params = OverlapParams.new()
-	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = { map }
-	local reach = (V.MinRadius + (V.MaxRadius - V.MinRadius) * strength) * 1.2
-	for _, part in workspace:GetPartBoundsInRadius(at, reach, params) do
-		if part ~= first and part:IsA("Part") and breakable(part) and alsoBreaks(part, normal) then
-			broke = VoxelBreak.hit(part, at, normal, strength, velocity) or broke
+	if map then
+		local params = OverlapParams.new()
+		params.FilterType = Enum.RaycastFilterType.Include
+		params.FilterDescendantsInstances = { map }
+		local reach = (V.MinRadius + (V.MaxRadius - V.MinRadius) * strength) * 1.2
+		for _, part in workspace:GetPartBoundsInRadius(at, reach, params) do
+			if
+				part ~= first
+				and part:IsA("Part")
+				and not pieceOf[part]
+				and breakable(part)
+				and alsoBreaks(part, normal)
+			then
+				table.insert(others, part)
+			end
 		end
+	end
+	local broke = VoxelBreak.hit(first, at, normal, strength, velocity)
+	for _, part in others do
+		broke = VoxelBreak.hit(part, at, normal, strength, velocity) or broke
 	end
 	return broke
 end

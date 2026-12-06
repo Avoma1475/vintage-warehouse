@@ -451,6 +451,19 @@ local function ouch(victim: Model)
 	rest(victim, 2.2)
 end
 
+-- A hard slap that doesn't launch anyone (infinite-hits dev mode): the head whips round, the body
+-- jolts back and the arms fly up, then they clutch their head like a light hit.
+local function slapped(victim: Model, big: boolean)
+	local side = if math.random() < 0.5 then -1 else 1
+	local k = if big then 1.4 else 1
+	pose(victim, "Neck", Vector3.new(-30 * k, 62 * k * side, 18 * k * side), 0.3, 11)
+	pose(victim, "Waist", Vector3.new(-22 * k, 14 * k * side, 10 * k * side), 0.4, 9)
+	pose(victim, "RightArm", Vector3.new(120, 0, -50 * k), 0.4, 9)
+	pose(victim, "LeftArm", Vector3.new(120, 0, 50 * k), 0.4, 9)
+	task.wait(0.22)
+	ouch(victim)
+end
+
 -- Speed-line trail behind a launched body.
 local function launchTrail(victim: Model)
 	local torso = victim:FindFirstChild("UpperTorso") or victim:FindFirstChild("Torso")
@@ -768,10 +781,20 @@ local function impact(victim: Model, attacker: Model, tier: string?, isMax: bool
 		if t == "Normal" then
 			dizzyStars(victim)
 			task.spawn(ouch, victim)
-		elseif t == "Hard" then
-			dizzyStars(victim)
 		else
-			launchTrail(victim)
+			if t == "Hard" then
+				dizzyStars(victim)
+			else
+				launchTrail(victim)
+			end
+			-- Still sitting there a moment later (not thrown): the slap itself has to show.
+			task.delay(0.3, function()
+				local humanoid = victim:FindFirstChildOfClass("Humanoid")
+				if humanoid and not humanoid.PlatformStand then
+					dizzyStars(victim)
+					slapped(victim, t == "Launch")
+				end
+			end)
 		end
 	end)
 end

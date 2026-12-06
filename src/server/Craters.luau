@@ -86,14 +86,15 @@ local function buildRim(center: Vector3, radius: number, k: number): { BasePart 
 		part.Transparency = 1
 		part.Size = Vector3.new(chord, height, 1)
 		part.CFrame = CFrame.lookAt(at, at + out)
-		part.CollisionGroup = Ragdoll.PASS_GROUP
+		part.CanCollide = false -- switched on below, once the body that dug the crater has left
+		part.CollisionGroup = Ragdoll.RIM_GROUP
 		part.Parent = workspace
 		table.insert(parts, part)
 	end
 	task.delay(0.6, function()
 		for _, part in parts do
 			if part.Parent then
-				part.CollisionGroup = "Default"
+				part.CanCollide = true
 			end
 		end
 	end)
