@@ -5,8 +5,8 @@
 --   lune run tools/zfight/scan-map          list the clashes; exits 1 if there are any
 --   lune run tools/zfight/scan-map --fix    also fix them in map/ (see `fix` below), then re-check
 --
--- Only plain blocks, wedges' flat faces and cylinder caps are checked: a MeshPart or union's box is
--- not its real shape. Fully transparent parts are skipped.
+-- Only plain blocks, wedges' flat faces and cylinder caps are checked: a MeshPart, union or part with
+-- a SpecialMesh isn't the shape of its box. Fully transparent parts are skipped.
 local fs = require("@lune/fs")
 local process = require("@lune/process")
 local roblox = require("@lune/roblox")
@@ -102,6 +102,10 @@ for _, file in files do
 		table.insert(list, root)
 		for _, part in list do
 			if not part:IsA("BasePart") or not visible(part) then
+				continue
+			end
+			-- A SpecialMesh (a leaf's ellipsoid) replaces the part's box: its faces aren't the box's.
+			if part:FindFirstChildWhichIsA("DataModelMesh") then
 				continue
 			end
 			if part.ClassName == "Part" then
