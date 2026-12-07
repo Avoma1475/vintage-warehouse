@@ -16,6 +16,7 @@ local Oklab = require(Shared.Oklab)
 local Motion = require(script.Parent.Motion)
 local Style = require(script.Parent.Style)
 local AvatarDancer = require(script.Parent.AvatarDancer)
+local MatchClock = require(script.Parent.MatchClock)
 
 local new, text = Style.new, Style.text
 
@@ -350,14 +351,14 @@ function TrendUI.spin(id: string, seconds: number)
 	local spinTime = math.max(seconds - 1, 1)
 	local startX = -STEP * 2
 	local endX = windowWidth / 2 - ((LAND_INDEX - 1) * STEP + CARD_W / 2)
-	local t0 = os.clock()
+	local t0 = MatchClock.now()
 	local lastCard = -1
 	local landed = false
 	every(function()
 		if session ~= token or landed then
 			return
 		end
-		local alpha = math.clamp((os.clock() - t0) / spinTime, 0, 1)
+		local alpha = math.clamp((MatchClock.now() - t0) / spinTime, 0, 1)
 		local eased = 1 - (1 - alpha) ^ 4
 		local x = startX + (endX - startX) * eased
 		strip.Position = UDim2.fromOffset(x, 0)
@@ -440,7 +441,7 @@ GAMES.BottleFlip = function(ctx)
 		if stopped then
 			return
 		end
-		local phase = ((os.clock() - ctx.Start) * ctx.Data.speed) % 1
+		local phase = ((MatchClock.now() - ctx.Start) * ctx.Data.speed) % 1
 		p = 1 - math.abs(2 * phase - 1) -- 0 -> 1 -> 0 at a steady speed
 		needle.Position = UDim2.fromScale(p, 0.5)
 	end)
@@ -631,7 +632,7 @@ GAMES.Dance = function(ctx)
 		local target = targets[lane]
 		pop(target.Scale, 0.85, 0.5, 8)
 		-- Closest unplayed arrow in this lane inside the timing window; ghost taps cost nothing.
-		local now = os.clock() - ctx.Start
+		local now = MatchClock.now() - ctx.Start
 		local best, bestOff = nil, math.huge
 		for _, item in items do
 			if not item.Done and item.Lane == lane then
@@ -660,15 +661,15 @@ GAMES.Dance = function(ctx)
 		scoreLabel.Text = tostring(score)
 		pop(scoreScale, 1.25, 0.45, 7)
 		target.SetFill(LANE_COLOR[lane])
-		target.FlashUntil = os.clock() + 0.12
+		target.FlashUntil = MatchClock.now() + 0.12
 		floater(body, "✨", fieldWidth / 2 + laneX[lane], TARGET_Y)
 		finishIfDone()
 	end
 
 	every(function()
-		local now = os.clock() - ctx.Start
+		local now = MatchClock.now() - ctx.Start
 		for _, target in targets do
-			if target.FlashUntil > 0 and os.clock() > target.FlashUntil then
+			if target.FlashUntil > 0 and MatchClock.now() > target.FlashUntil then
 				target.FlashUntil = 0
 				target.SetFill(RECEPTOR_FILL)
 			end
@@ -767,7 +768,7 @@ GAMES.BeatDrop = function(ctx)
 	local tapped = false
 	ctx.Status("Wait for it...", Style.White)
 	every(function()
-		local t = os.clock() - ctx.Start
+		local t = MatchClock.now() - ctx.Start
 		if not dropped and t >= drop then
 			dropped = true
 			button.Chunky.SetColor(Style.Colors.Win)
@@ -795,7 +796,7 @@ GAMES.BeatDrop = function(ctx)
 			return
 		end
 		tapped = true
-		local t = os.clock() - ctx.Start
+		local t = MatchClock.now() - ctx.Start
 		if t < drop then
 			ctx.Send(Trends.FALSE_START)
 			ctx.Status("TOO EARLY! 😬", Style.Colors.Lose)
@@ -830,7 +831,7 @@ GAMES.Clap = function(ctx)
 	}, 4)
 	local counterScale = new("UIScale", { Parent = counter })
 	local function clap()
-		if ctx.Sent() or os.clock() - ctx.Start > ctx.Seconds then
+		if ctx.Sent() or MatchClock.now() - ctx.Start > ctx.Seconds then
 			return
 		end
 		count += 1
@@ -898,9 +899,10 @@ function TrendUI.play(id: string, data: { [string]: any }, seconds: number, subm
 		Body = body,
 		Data = data,
 		Seconds = seconds,
-		Start = os.clock(),
+		Start = MatchClock.now(),
 		Send = function(score)
-			if sent or session ~= token then
+			-- Paused (someone got knocked over): nothing counts until the game resumes.
+			if sent or session ~= token or MatchClock.paused() then
 				return
 			end
 			sent = true
@@ -917,7 +919,7 @@ function TrendUI.play(id: string, data: { [string]: any }, seconds: number, subm
 	}
 	local onTimeout = game_(ctx)
 	every(function()
-		local alpha = math.clamp((os.clock() - ctx.Start) / seconds, 0, 1)
+		local alpha = math.clamp((MatchClock.now() - ctx.Start) / seconds, 0, 1)
 		setTimer(alpha)
 		if alpha >= 1 and not sent then
 			ctx.Send(onTimeout())

@@ -1,4 +1,5 @@
 -- Client entry point for RockPaperScissors.
+require(script.Mute).start() -- first, so a test mute silences everything from the start
 local MatchFx = require(script.MatchFx)
 local MatchUI = require(script.MatchUI)
 

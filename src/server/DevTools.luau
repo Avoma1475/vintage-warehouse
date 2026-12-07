@@ -105,6 +105,18 @@ function DevTools.start(stations: { any })
 				end
 			end
 			tell(player, if arg then `Every spin now lands on {Trends.get(arg).Name}` else "Roulette back to random")
+		elseif action == "Knock" and RunService:IsStudio() then
+			-- Studio-only test hook: knock the caller out of their chair as if another table's flying
+			-- body hit them (Station:KnockSeat), to check the match pauses and they get reseated.
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local seat = humanoid and humanoid.SeatPart
+			for _, station in stations do
+				if seat and station:SeatForPart(seat) then
+					local push = seat.CFrame.LookVector * 30 + Vector3.yAxis * 14
+					station:KnockSeat(station:SeatForPart(seat), push)
+				end
+			end
 		elseif action == "ViewCutscene" then
 			if not cutscene(arg) or (role ~= "win" and role ~= "lose") then
 				return

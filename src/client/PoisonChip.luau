@@ -18,6 +18,7 @@ local MatchFx = require(script.Parent.MatchFx)
 local Motion = require(script.Parent.Motion)
 local Sfx = require(script.Parent.Sfx)
 local Style = require(script.Parent.Style)
+local MatchClock = require(script.Parent.MatchClock)
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local MatchRemote: RemoteEvent = Remotes:WaitForChild("Match")
@@ -313,8 +314,8 @@ end
 
 local function choose(chip: BasePart)
 	local s = state
-	if not s then
-		return
+	if not s or MatchClock.paused() then
+		return -- paused: someone got knocked over, no picks until it resumes
 	end
 	local cell = chip:GetAttribute("Cell") :: number
 	if s.Phase == "hide" then
@@ -337,7 +338,7 @@ RunService.RenderStepped:Connect(function()
 		return
 	end
 	local s = state :: State
-	local left = s.Ends - os.clock()
+	local left = s.Ends - MatchClock.now()
 	if s.Phase ~= "wait" and s.Ends > 0 then
 		ui.Timer.Size = UDim2.fromScale(math.clamp(left / s.Seconds, 0, 1), 1)
 	end
@@ -568,13 +569,13 @@ local function onChip(data)
 		st.Phase = "hide"
 		st.Need = data.need
 		st.Seconds = data.seconds
-		st.Ends = os.clock() + data.seconds
+		st.Ends = MatchClock.now() + data.seconds
 		cameraOnBoard(st)
 	elseif data.phase == "turn" then
 		st.Phase = "turn"
 		st.Eater = data.eater
 		st.Seconds = data.seconds
-		st.Ends = os.clock() + data.seconds
+		st.Ends = MatchClock.now() + data.seconds
 		ui.Timer.BackgroundColor3 = if data.eater == st.Me then Style.Colors.Lose else Style.Colors.VS
 		if data.eater == st.Me then
 			Sfx.play("YourTurn")

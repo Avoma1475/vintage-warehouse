@@ -17,6 +17,7 @@ local Style = require(script.Parent.Style)
 local MatchFx = require(script.Parent.MatchFx)
 local Sfx = require(script.Parent.Sfx)
 local TrendUI = require(script.Parent.TrendUI)
+local MatchClock = require(script.Parent.MatchClock)
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local MatchRemote: RemoteEvent = Remotes:WaitForChild("Match")
@@ -455,6 +456,11 @@ local function build()
 	-- Toast + stand-up hint
 	ui.Toast = Style.chunky({ Name = "Toast", Color = Style.Navy, Size = UDim2.fromOffset(340, 58), Position = UDim2.new(0.5, 0, 0, -100), AnchorPoint = Vector2.new(0.5, 0), Radius = 20, Parent = inner })
 	ui.ToastText = text({ Size = UDim2.new(1, -24, 1, -14), Position = UDim2.fromOffset(12, 7), FontFace = Style.Body, Parent = ui.Toast.Face }, 2)
+
+	-- Pause pill: a player got knocked out of their chair by another table, so the game waits.
+	ui.Pause = Style.chunky({ Name = "Pause", Color = Style.Colors.Gold, Size = UDim2.fromOffset(420, 92), Position = UDim2.new(0.5, 0, 0, -140), AnchorPoint = Vector2.new(0.5, 0), Radius = 24, Parent = inner })
+	ui.PauseTitle = text({ Size = UDim2.new(1, -24, 0, 42), Position = UDim2.fromOffset(12, 6), Text = "⏸ PAUSED", Parent = ui.Pause.Face }, 3)
+	ui.PauseSub = text({ Size = UDim2.new(1, -24, 0, 30), Position = UDim2.fromOffset(12, 50), FontFace = Style.Body, Parent = ui.Pause.Face }, 2)
 	ui.Hint = text({
 		Size = UDim2.fromOffset(300, 26),
 		Position = UDim2.new(0, 18, 1, -18),
@@ -501,6 +507,33 @@ local function toast(message: string)
 			Motion.target(ui.Toast.Holder, 0.9, 3, { Position = UDim2.new(0.5, 0, 0, -100) })
 		end
 	end)
+end
+
+-- Freezes every match timer (MatchClock) and shows who we're waiting on, with a countdown until
+-- they're back. Resume (or leaving the match) unfreezes and hides it.
+local pauseToken = 0
+local function showPause(name: string, seconds: number, mine: boolean)
+	pauseToken += 1
+	local token = pauseToken
+	MatchClock.pause()
+	local who = if mine then "You got" else `{name} got`
+	Motion.target(ui.Pause.Holder, 0.6, 3, { Position = UDim2.new(0.5, 0, 0, 190) })
+	task.spawn(function()
+		local ends = os.clock() + seconds
+		while pauseToken == token do
+			local left = math.ceil(ends - os.clock())
+			ui.PauseSub.Text = if left > 0
+				then `{who} knocked over! Back in {left}...`
+				else `{who} knocked over! Getting back up...`
+			task.wait(0.1)
+		end
+	end)
+end
+
+local function hidePause()
+	pauseToken += 1
+	MatchClock.resume()
+	Motion.target(ui.Pause.Holder, 0.9, 3, { Position = UDim2.new(0.5, 0, 0, -140) })
 end
 
 local function showVersus(show: boolean)
@@ -561,7 +594,7 @@ local function showCards(show: boolean)
 end
 
 function MatchUI.choose(choice: string)
-	if not choosing then
+	if not choosing or MatchClock.paused() then
 		return
 	end
 	selected = choice
@@ -580,10 +613,10 @@ local function onChoose(beat: number)
 
 	-- Timer drains green -> yellow -> red, blended in Oklab so it never goes muddy brown.
 	local total = beat * 4
-	local t0 = os.clock()
+	local t0 = MatchClock.now()
 	task.spawn(function()
 		while roundToken == token do
-			local alpha = math.clamp((os.clock() - t0) / total, 0, 1)
+			local alpha = math.clamp((MatchClock.now() - t0) / total, 0, 1)
 			ui.TimerFill.Size = UDim2.new(1 - alpha, -8 * (1 - alpha), 1, -8)
 			ui.TimerFill.BackgroundColor3 = if alpha < 0.5
 				then Oklab.lerp(Style.Colors.Win, Style.Colors.Gold, alpha * 2)
@@ -600,7 +633,7 @@ local function onChoose(beat: number)
 			return
 		end
 		popWord(word, WORD_COLORS[i])
-		task.wait(beat)
+		MatchClock.wait(beat)
 	end
 	if roundToken == token then
 		choosing = false
@@ -777,6 +810,7 @@ local function hideOwnBoard(hide: boolean)
 end
 
 local function leaveMatch()
+	hidePause()
 	TrendUI.stop()
 	hideOwnBoard(false)
 	inMatch = false
@@ -853,6 +887,10 @@ function MatchUI.start()
 		elseif kind == "Abort" then
 			leaveMatch()
 			toast("Match cancelled")
+		elseif kind == "Pause" then
+			showPause(data.name, data.seconds, data.mine)
+		elseif kind == "Resume" then
+			hidePause()
 		end
 	end)
 

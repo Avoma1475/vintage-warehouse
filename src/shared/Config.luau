@@ -125,6 +125,18 @@ Config.Voxel = {
 	HoldSeconds = 0.5, -- after smashing through, the body is held on course this long (rubble can't deflect it)
 	RubbleDensity = 0.1, -- smashed chunks are this light, so the body shoves them aside
 }
+-- Breach: LAUNCH and MAX hits go through EVERY wall they reach (any building), however slow, until the
+-- body is below MinSpeed into the wall. Power 0..1 comes from the hit: a LAUNCH is 0..LaunchPower (by
+-- meter), MAX and the final victory hit are 1. Each wall keeps MinKeep..MaxKeep of the speed by power,
+-- and anything that can't break (signs, round posts) lets the body pass for PassSeconds.
+Config.Breach = {
+	MinSpeed = 25, -- studs/s into the wall; slower than this and it just dents the wall
+	LaunchPower = 0.3,
+	MinKeep = 0.92,
+	MaxKeep = 0.98,
+	HoldSeconds = 0.6,
+	PassSeconds = 0.5,
+}
 -- Final-victory cutscene on the match-winning round (no aim or skill check). The sting plays in full:
 -- the winner laughs in the chair, slams the table, snatches the pan off it, (cut to the scared loser)
 -- then struts up to the loser; the swing lands as the sound ends and is always a MAX launch.
@@ -151,6 +163,7 @@ Config.Collateral = {
 	Lift = 14,
 	ChairBreak = 20,
 	Seconds = 3,
+	ReturnSeconds = 10, -- a knocked contestant who still can't be reseated after this long cancels the match
 }
 
 Config.Choices = { "Rock", "Paper", "Scissors" }
@@ -160,8 +173,6 @@ Config.Icons = {
 	Scissors = "✌️",
 }
 
--- How far the map's pan sits above the grass on the tabletop; the server lowers it to the ground.
-Config.PanTableHeight = 3.32
 
 -- Pan held at one short end, sticking out past the hand along the arm.
 Config.PanGrip = CFrame.new(0, -1.45, 0) * CFrame.Angles(math.rad(90), 0, 0)

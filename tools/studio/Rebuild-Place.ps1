@@ -1,6 +1,6 @@
 # Close the dev place, rojo build it, reopen it. Prints exactly one JSON line on stdout; logs go to stderr.
 # The place is a gitignored build artifact: a dirty Studio is killed without saving. Save hand-built work to .rbxm first.
-# Usage: .\tools\studio\Rebuild-Place.ps1 [-BuildOnly] [-NoLaunch] [-SkipBuild] [-Project default.project.json] [-Place 'RockPaperScissors.rbxl']
+# Usage: .\tools\studio\Rebuild-Place.ps1 [-BuildOnly] [-NoLaunch] [-SkipBuild] [-Background] [-Project default.project.json] [-Place 'RockPaperScissors.rbxl']
 
 [CmdletBinding()]
 param(
@@ -9,6 +9,7 @@ param(
     [switch]$BuildOnly,
     [switch]$NoLaunch,
     [switch]$SkipBuild,
+    [switch]$Background, # reopen Studio minimized (doesn't pop up over the user's work)
     [int]$GraceSeconds = 5,
     [int]$LaunchTimeoutSeconds = 180
 )
@@ -29,7 +30,7 @@ try {
     if (-not $BuildOnly) {
         $owner = Get-PlaceLockOwner -PlacePath $placePath
         if ($owner) {
-            if (-not (Close-Place -PlacePath $placePath -GraceSeconds $GraceSeconds)) {
+            if (-not (Close-Place -PlacePath $placePath -GraceSeconds $GraceSeconds -NoPrompt:$Background)) {
                 throw "Could not close Studio PID $owner; refusing to build over a live lock."
             }
             $result.closedPid = [int]$owner
@@ -43,8 +44,9 @@ try {
     }
 
     if (-not ($BuildOnly -or $NoLaunch)) {
-        $studioPid = Start-Place -PlacePath $placePath -TimeoutSeconds $LaunchTimeoutSeconds
-        $null = Dismiss-AutoRecoveryPopup -StudioPid $studioPid
+        $studioPid = Start-Place -PlacePath $placePath -TimeoutSeconds $LaunchTimeoutSeconds -Background:$Background
+        # the dismisser brings Studio to the front to press Ignore: never in the background
+        if (-not $Background) { $null = Dismiss-AutoRecoveryPopup -StudioPid $studioPid }
         $result.openedPid = [int]$studioPid
     }
 

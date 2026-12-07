@@ -60,6 +60,7 @@ local function knockStanding(character: Model, humanoid: Humanoid, push: Vector3
 		end
 		task.wait(0.35)
 		if character.Parent and humanoid.Health > 0 and not humanoid.SeatPart then
+			Ragdoll.unseat(character)
 			character:PivotTo(home)
 		end
 	end)

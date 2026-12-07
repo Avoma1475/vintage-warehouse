@@ -102,11 +102,14 @@ function Write-PlaceStateCache {
 }
 
 # Closes only the Studio holding THIS place's lock: WM_CLOSE first, then kill that PID (the place is a build artifact).
+# -NoPrompt kills it straight away: WM_CLOSE makes Studio pop its "Save and exit?" dialog over the
+# user's screen (owner 2026-12-03), and the place is rebuilt from the repo anyway.
 function Close-Place {
     param(
         [Parameter(Mandatory)][string]$PlacePath,
         [int]$GraceSeconds = 5,
-        [int]$TimeoutSeconds = 30
+        [int]$TimeoutSeconds = 30,
+        [switch]$NoPrompt
     )
 
     $owner = Get-PlaceLockOwner -PlacePath $PlacePath
@@ -117,14 +120,18 @@ function Close-Place {
 
     Write-StudioLog "Closing Studio (PID $owner) holding $([System.IO.Path]::GetFileName($PlacePath))"
     $exited = $false
-    try {
-        $null = $proc.CloseMainWindow()
-        $exited = $proc.WaitForExit($GraceSeconds * 1000)
-    } catch {
-        $exited = $false
+    if (-not $NoPrompt) {
+        try {
+            $null = $proc.CloseMainWindow()
+            $exited = $proc.WaitForExit($GraceSeconds * 1000)
+        } catch {
+            $exited = $false
+        }
     }
 
-    if (-not $exited) {
+    if ($NoPrompt -and -not $exited) {
+        try { Stop-Process -Id $owner -Force -ErrorAction Stop } catch { }
+    } elseif (-not $exited) {
         Write-StudioLog 'Graceful close refused (unsaved-changes prompt); forcing.' 'WARN'
         try { Stop-Process -Id $owner -Force -ErrorAction Stop } catch { }
     }
@@ -204,11 +211,61 @@ function Remove-PlaceAutoRecovery {
     return $removed
 }
 
+# Win32 bits for keeping Studio out of the user's way while it loads
+function Initialize-WindowApi {
+    if ('VW.Win' -as [type]) { return }
+    Add-Type -Namespace VW -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+public delegate bool EnumProc(IntPtr h, IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+public static System.Collections.Generic.List<IntPtr> WindowsOf(System.Collections.Generic.HashSet<uint> pids) {
+    var list = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (pids.Contains(p) && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero);
+    return list;
+}
+'@
+}
+
+# For $Seconds after a background launch: any Studio window (the Roblox loading screen, the
+# editor, dialogs) that shows up un-minimized is minimized at once without taking focus, and if
+# Studio grabbed the foreground, focus goes back to the window the user was in (owner 2026-12-03:
+# "nothing pops up in front of my screen").
+function Keep-StudioInBackground {
+    param([IntPtr]$UserWindow, [int]$Seconds = 35)
+    Initialize-WindowApi
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $pids = New-Object 'System.Collections.Generic.HashSet[uint32]'
+        foreach ($p in (Get-Process -Name 'RobloxStudioBeta', 'RobloxStudioLauncherBeta', 'RobloxStudioInstaller' -ErrorAction SilentlyContinue)) {
+            $null = $pids.Add([uint32]$p.Id)
+        }
+        if ($pids.Count -gt 0) {
+            $stole = $false
+            foreach ($h in [VW.Win]::WindowsOf($pids)) {
+                if (-not [VW.Win]::IsIconic($h)) { $null = [VW.Win]::ShowWindowAsync($h, 7) } # SW_SHOWMINNOACTIVE
+            }
+            $fg = [VW.Win]::GetForegroundWindow()
+            $fgPid = [uint32]0
+            $null = [VW.Win]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+            if ($pids.Contains($fgPid)) { $stole = $true }
+            if ($stole -and $UserWindow -ne [IntPtr]::Zero) { $null = [VW.Win]::SetForegroundWindow($UserWindow) }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
 # Launches Studio by exe path (never Start-Process the .rbxlx: the file-picker dialog hangs) and waits for the lock.
 function Start-Place {
     param(
         [Parameter(Mandatory)][string]$PlacePath,
-        [int]$TimeoutSeconds = 180
+        [int]$TimeoutSeconds = 180,
+        # Launch minimized so Studio doesn't pop up over whatever the user is doing
+        [switch]$Background
     )
 
     $existing = Get-PlaceLockOwner -PlacePath $PlacePath
@@ -221,7 +278,17 @@ function Start-Place {
     $exe = Resolve-StudioExe
     $leaf = [System.IO.Path]::GetFileName($PlacePath)
     Write-StudioLog "Launching Studio on $leaf"
-    Start-Process -FilePath $exe -ArgumentList @('-task', 'EditFile', '-localPlaceFile', "`"$PlacePath`"")
+    $style = if ($Background) { 'Minimized' } else { 'Normal' }
+    $userWindow = [IntPtr]::Zero
+    if ($Background) {
+        Initialize-WindowApi
+        $userWindow = [VW.Win]::GetForegroundWindow()
+    }
+    Start-Process -FilePath $exe -WindowStyle $style -ArgumentList @('-task', 'EditFile', '-localPlaceFile', "`"$PlacePath`"")
+    if ($Background) {
+        # the loading screen ignores "minimized"; keep everything down until Studio has loaded
+        Keep-StudioInBackground -UserWindow $userWindow -Seconds 35
+    }
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {

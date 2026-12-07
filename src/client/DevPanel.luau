@@ -3,11 +3,13 @@
 --   FORCE GAMEMODE  pick a trend and every roulette spin on the server lands on it, or 🎲 Random
 --   VIEW CUTSCENE   play a cutscene with YOU in it (seated across from a bot at the nearest empty
 --                   table), as the winner or the loser
+--   SOUND           mute the whole game on your screen (client/Mute), for testing
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Motion = require(script.Parent.Motion)
 local Style = require(script.Parent.Style)
+local Mute = require(script.Parent.Mute)
 
 local DevRemote: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Dev")
 
@@ -144,8 +146,8 @@ local function build(data)
 	end)
 
 	-- The card above it.
-	local rows = #data.trends + 1 + #data.cutscenes
-	local height = 64 + rows * (ROW_HEIGHT + 6) + 2 * 28 + 30
+	local rows = #data.trends + 1 + #data.cutscenes + 1
+	local height = 64 + rows * (ROW_HEIGHT + 6) + 3 * 28 + 30
 	panel = new("Frame", {
 		Size = UDim2.fromOffset(290, height),
 		Position = UDim2.new(0, 14, 1, -110),
@@ -223,6 +225,20 @@ local function build(data)
 			end)
 		end
 	end
+
+	header("SOUND", list)
+	local soundButton: TextButton
+	local function refreshSound()
+		local on = not Mute.isMuted()
+		soundButton.Text = if on then "🔊 Sound: ON" else "🔇 Sound: OFF"
+		soundButton.BackgroundColor3 = if on then Style.White else Style.Colors.Lose
+		soundButton.TextColor3 = if on then Style.Navy else Style.White
+	end
+	soundButton = option("", list, function()
+		Mute.setSoundOn(Mute.isMuted())
+	end)
+	Mute.changed(refreshSound)
+	refreshSound()
 
 	toastLabel = new("TextLabel", {
 		Size = UDim2.new(1, -24, 0, 26),

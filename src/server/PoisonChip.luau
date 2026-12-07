@@ -331,8 +331,8 @@ function PoisonChip.run(station, contestants): (number?, { number })
 				end
 			end
 		end
-		local deadline = os.clock() + Trends.CHIP_HIDE_SECONDS
-		while os.clock() < deadline do
+		local deadline = station:Now() + Trends.CHIP_HIDE_SECONDS
+		while station:Now() < deadline do
 			local done = true
 			for grid = 1, 2 do
 				local count = 0
@@ -387,12 +387,12 @@ function PoisonChip.run(station, contestants): (number?, { number })
 			sendState({ phase = "turn", eater = turn, seconds = Trends.CHIP_TURN_SECONDS })
 			local botAt = if c.Player
 				then nil
-				else os.clock()
+				else station:Now()
 					+ Trends.CHIP_BOT_THINK.Min
 					+ math.random() * (Trends.CHIP_BOT_THINK.Max - Trends.CHIP_BOT_THINK.Min)
-			local turnEnd = os.clock() + Trends.CHIP_TURN_SECONDS
-			while eaten == nil and os.clock() < turnEnd do
-				if botAt and os.clock() >= botAt then
+			local turnEnd = station:Now() + Trends.CHIP_TURN_SECONDS
+			while eaten == nil and station:Now() < turnEnd do
+				if botAt and station:Now() >= botAt then
 					local cells = remaining(board, turn)
 					eaten = cells[math.random(1, #cells)]
 				end

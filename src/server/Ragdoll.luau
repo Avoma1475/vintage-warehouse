@@ -17,7 +17,10 @@ Ragdoll.DEBRIS_GROUP = "ChairDebris"
 Ragdoll.PASS_GROUP = "WallPass"
 -- Smashed wall chunks: light, and they DO collide with ragdolls, so a body ploughs them out of the way.
 Ragdoll.RUBBLE_GROUP = "Rubble"
-for _, group in { Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP, Ragdoll.PASS_GROUP, Ragdoll.RUBBLE_GROUP } do
+-- A breaching body (LAUNCH/MAX hit) is a ragdoll that also ignores rubble: the chunks it smashes loose
+-- fly along with it and would otherwise keep slowing it down.
+Ragdoll.BREACH_GROUP = "Breaching"
+for _, group in { Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP, Ragdoll.PASS_GROUP, Ragdoll.RUBBLE_GROUP, Ragdoll.BREACH_GROUP } do
 	if not PhysicsService:IsCollisionGroupRegistered(group) then
 		PhysicsService:RegisterCollisionGroup(group)
 	end
@@ -26,6 +29,9 @@ PhysicsService:CollisionGroupSetCollidable(Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP, 
 -- Chair pieces start overlapping each other; letting them collide would make them explode apart.
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.DEBRIS_GROUP, Ragdoll.DEBRIS_GROUP, false)
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.GROUP, Ragdoll.PASS_GROUP, false)
+PhysicsService:CollisionGroupSetCollidable(Ragdoll.BREACH_GROUP, Ragdoll.DEBRIS_GROUP, false)
+PhysicsService:CollisionGroupSetCollidable(Ragdoll.BREACH_GROUP, Ragdoll.PASS_GROUP, false)
+PhysicsService:CollisionGroupSetCollidable(Ragdoll.BREACH_GROUP, Ragdoll.RUBBLE_GROUP, false)
 -- Rubble spawns overlapping itself and the chair pieces; keep those apart so nothing explodes.
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.RUBBLE_GROUP, Ragdoll.RUBBLE_GROUP, false)
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.RUBBLE_GROUP, Ragdoll.DEBRIS_GROUP, false)
@@ -92,6 +98,7 @@ type Saved = {
 	SeatWatch: RBXScriptConnection?,
 	GroundWatch: RBXScriptConnection?,
 	Hold: { Velocity: Vector3, Until: number }?,
+	Breach: number?, -- 0..1 on LAUNCH/MAX hits: goes through every wall it reaches (Config.Breach)
 }
 local saved: { [Model]: Saved } = {}
 
@@ -110,6 +117,26 @@ local function attachmentsFor(j: Instance): (Attachment?, Attachment?, Instance?
 		return a0, a1, a0
 	end
 	return nil, nil, nil
+end
+
+-- Cuts every SeatWeld holding this character, on any seat. Call it before moving a character
+-- (PivotTo, CFrame): a body that landed in some other chair is still welded to that chair's
+-- anchored seat, and moving the character drags the seat along with it, which leaves seats floating
+-- on top of other chairs.
+function Ragdoll.unseat(character: Model)
+	for _, part in character:GetDescendants() do
+		if part:IsA("BasePart") then
+			for _, joint in part:GetJoints() do
+				if joint.Name == "SeatWeld" and joint:IsA("JointInstance") then
+					joint:Destroy()
+				end
+			end
+		end
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.Sit then
+		humanoid.Sit = false
+	end
 end
 
 function Ragdoll.isRagdolled(character: Model): boolean
@@ -190,8 +217,15 @@ function Ragdoll.active(): { Model }
 	return list
 end
 
--- Go limp. `velocity` launches the whole body; `spin` adds tumble (rad/s).
-function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
+-- Breach power (0..1) of a flying body, or nil if it isn't a breaching hit.
+function Ragdoll.breach(character: Model): number?
+	local state = saved[character]
+	return state and state.Breach
+end
+
+-- Go limp. `velocity` launches the whole body; `spin` adds tumble (rad/s). `breach` (0..1) makes it go
+-- through every wall it reaches (LAUNCH/MAX hits).
+function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?, breach: number?)
 	if saved[character] then
 		return
 	end
@@ -208,6 +242,7 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 		RootMassless = root.Massless,
 		Sockets = {},
 		Made = {},
+		Breach = breach,
 	}
 	saved[character] = state
 
@@ -284,10 +319,11 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 	end
 
 	-- Limbs collide so the body lands on the grass instead of sinking through it.
+	local group = if breach then Ragdoll.BREACH_GROUP else Ragdoll.GROUP
 	for _, part in character:GetDescendants() do
 		if part:IsA("BasePart") then
 			state.Groups[part] = part.CollisionGroup
-			part.CollisionGroup = Ragdoll.GROUP
+			part.CollisionGroup = group
 			if part ~= root and part.Parent == character then
 				state.Collide[part] = part.CanCollide
 				part.CanCollide = true
@@ -321,7 +357,7 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 	local slamParams = RaycastParams.new()
 	slamParams.FilterType = Enum.RaycastFilterType.Exclude
 	slamParams.FilterDescendantsInstances = { character }
-	slamParams.CollisionGroup = Ragdoll.GROUP
+	slamParams.CollisionGroup = group
 	local previous = torso.AssemblyLinearVelocity
 	local lastSlam = 0
 	local lastApproach = 0
@@ -331,7 +367,8 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?)
 		local speed = now.Magnitude
 		if speed > APPROACH_MIN and os.clock() - lastApproach > 0.06 then
 			local ahead = workspace:Raycast(torso.Position, now.Unit * (speed * dt * 3 + 3.5), slamParams)
-			if ahead and math.abs(ahead.Normal.Y) < 0.6 then
+			-- Walls and ceilings (a body launched up inside the cafe smashes out through the roof).
+			if ahead and ahead.Normal.Y < 0.6 then
 				local into = -now:Dot(ahead.Normal)
 				if into > APPROACH_MIN then
 					lastApproach = os.clock()
