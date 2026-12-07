@@ -10,6 +10,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local SurfaceLayers = require(Shared.SurfaceLayers)
 local Trends = require(Shared.Trends)
 
 local FxRemote: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
@@ -124,7 +125,8 @@ local function buildBoard(station, contestants): Board
 		part({
 			Name = `Mat{i}`,
 			Size = Vector3.new(size, 0.04, size),
-			CFrame = frame * CFrame.new(0, 0.02, 0),
+			-- Each mat and each set of lines on its own layer (SurfaceLayers), in case the grids overlap.
+			CFrame = frame * CFrame.new(0, SurfaceLayers.layer(2 + i) - 0.02, 0),
 			Color = MAT_COLORS[i],
 			Material = Enum.Material.SmoothPlastic,
 			Parent = folder,
@@ -137,7 +139,11 @@ local function buildBoard(station, contestants): Board
 					Size = if vertical
 						then Vector3.new(spacing * 0.07, 0.05, size)
 						else Vector3.new(size, 0.05, spacing * 0.07),
-					CFrame = frame * CFrame.new(if vertical then offset else 0, 0.03, if vertical then 0 else offset),
+					CFrame = frame * CFrame.new(
+						if vertical then offset else 0,
+						SurfaceLayers.layer(4 + i) - 0.025,
+						if vertical then 0 else offset
+					),
 					Color = LINE_COLORS[i],
 					Material = Enum.Material.SmoothPlastic,
 					Parent = folder,

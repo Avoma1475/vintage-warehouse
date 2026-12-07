@@ -17,6 +17,7 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local SurfaceLayers = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("SurfaceLayers"))
 local CameraShake = require(script.Parent.CameraShake)
 
 local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
@@ -251,7 +252,14 @@ local function attach(part: BasePart, surface: BasePart?)
 	part.Parent = surface
 end
 
-local function make(props: { [string]: any }, lifetime: number, surface: BasePart?, shrink: boolean?): BasePart
+-- Flat marks pass the SurfaceLayers slot their height came from, so it frees up when they go.
+local function make(
+	props: { [string]: any },
+	lifetime: number,
+	surface: BasePart?,
+	shrink: boolean?,
+	slot: SurfaceLayers.Slot?
+): BasePart
 	local part = Instance.new("Part")
 	part.Anchored = true
 	part.CanCollide = false
@@ -272,7 +280,23 @@ local function make(props: { [string]: any }, lifetime: number, surface: BasePar
 		end
 	end
 	fadeAway(part, lifetime, shrink)
+	if slot then
+		SurfaceLayers.bind(slot, part)
+	end
 	return part
+end
+
+-- A height for a flat mark on a surface (see SurfaceLayers): never level with a mark it overlaps.
+local function layer(
+	at: Vector3,
+	normal: Vector3,
+	footprint: SurfaceLayers.Footprint,
+	life: number,
+	group: any?,
+	look: string?,
+	top: number?
+): SurfaceLayers.Slot
+	return SurfaceLayers.reserve(at, normal, footprint, { Group = group, Look = look, Life = life, Top = top })
 end
 
 -- Frames on a surface. `flat` has X = the normal (discs: Roblox cylinders run along X).
@@ -371,20 +395,24 @@ local function disc(
 	normal: Vector3,
 	diameter: number,
 	color: Color3,
-	lift: number,
 	shine: number,
-	surface: BasePart?
+	surface: BasePart?,
+	group: any
 )
-	-- Fresh blood is bright and wet; it darkens and loses its shine as it dries.
+	-- Fresh blood is bright and wet; it darkens and loses its shine as it dries. Each disc dries at its
+	-- own pace, so no two share a look: every one gets its own height.
 	local wet = color:Lerp(Color3.fromRGB(205, 18, 22), 0.35)
+	local life = GORE.SplatSeconds + math.random() * 4
+	local thick = SurfaceLayers.THIN
+	local slot = layer(at, normal, diameter / 2, life, group)
 	local part = make({
 		Shape = Enum.PartType.Cylinder,
 		Material = Enum.Material.SmoothPlastic,
 		Reflectance = math.max(shine, 0.12),
 		Color = wet,
-		Size = Vector3.new(0.03, diameter, diameter),
-		CFrame = flat(at + normal * lift, normal, math.random() * math.pi * 2),
-	}, GORE.SplatSeconds + math.random() * 4, surface)
+		Size = Vector3.new(thick, diameter, diameter),
+		CFrame = flat(at + normal * SurfaceLayers.offset(slot, thick), normal, math.random() * math.pi * 2),
+	}, life, surface, false, slot)
 	TweenService:Create(
 		part,
 		TweenInfo.new(4 + math.random() * 4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
@@ -416,13 +444,17 @@ local function drip(at: Vector3, normal: Vector3, width: number, surface: Surfac
 	if length < 0.25 then
 		return
 	end
+	-- Its slot covers the whole run it will grow to.
+	local life = GORE.SplatSeconds + 3
+	local slot = layer(at + down * (length / 2), normal, SurfaceLayers.strip(down, length + 0.1, width), life)
+	local lift = SurfaceLayers.offset(slot, 0.03)
 	local streak = make({
 		Material = Enum.Material.SmoothPlastic,
 		Reflectance = profile.Shine,
 		Color = bloodColor(2, surface.Kind),
 		Size = Vector3.new(width, 0.03, 0.05),
-		CFrame = onSurface(at + normal * 0.035, normal, down),
-	}, GORE.SplatSeconds + 3, surface.Part)
+		CFrame = onSurface(at + normal * lift, normal, down),
+	}, life, surface.Part, false, slot)
 	-- Runny surfaces (glass) drip fast, absorbent ones slowly.
 	local seconds = (0.8 + math.random() * 1.6) / math.max(profile.Run, 0.3)
 	local t0 = os.clock()
@@ -436,7 +468,7 @@ local function drip(at: Vector3, normal: Vector3, width: number, surface: Surfac
 			local eased = 1 - (1 - alpha) ^ 2
 			local l = 0.05 + length * eased
 			streak.Size = Vector3.new(width * (1 - 0.4 * eased), 0.03, l)
-			streak.CFrame = onSurface(at + normal * 0.035 + down * (l / 2), normal, down)
+			streak.CFrame = onSurface(at + normal * lift + down * (l / 2), normal, down)
 		end
 	end)
 end
@@ -457,22 +489,15 @@ local function splat(surface: Surface, size: number, glance: number?, slide: Vec
 		return
 	end
 	size *= scale
-	disc(at, n, size, bloodColor(1, surface.Kind), 0.02, profile.Shine, surface.Part)
+	local group = SurfaceLayers.group()
+	disc(at, n, size, bloodColor(1, surface.Kind), profile.Shine, surface.Part, group)
 	local plane1 = tangent(n)
 	local plane2 = n:Cross(plane1)
-	for i = 1, if size > 0.8 then profile.Blobs else math.min(profile.Blobs, 1) do
+	for _ = 1, if size > 0.8 then profile.Blobs else math.min(profile.Blobs, 1) do
 		local offset = (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * size * 0.6
 		local blob = size * (0.35 + math.random() * 0.4)
 		if supported(at + offset, at, n) then
-			disc(
-				at + offset,
-				n,
-				blob,
-				bloodColor(math.random(1, 3), surface.Kind),
-				0.022 + i * 0.002,
-				profile.Shine,
-				surface.Part
-			)
+			disc(at + offset, n, blob, bloodColor(math.random(1, 3), surface.Kind), profile.Shine, surface.Part, group)
 		end
 	end
 	-- Tiny satellite drops flicked out around a big splat, so it isn't a clean round puddle.
@@ -487,9 +512,9 @@ local function splat(surface: Surface, size: number, glance: number?, slide: Vec
 					n,
 					size * (0.05 + math.random() * 0.1),
 					bloodColor(math.random(1, 3), surface.Kind),
-					0.026,
 					profile.Shine,
-					surface.Part
+					surface.Part,
+					group
 				)
 			end
 		end
@@ -504,7 +529,7 @@ local function splat(surface: Surface, size: number, glance: number?, slide: Vec
 			if not supported(p, at, n) then
 				break
 			end
-			disc(p, n, size * (0.7 - 0.5 * t), bloodColor(1, surface.Kind), 0.024, profile.Shine, surface.Part)
+			disc(p, n, size * (0.7 - 0.5 * t), bloodColor(1, surface.Kind), profile.Shine, surface.Part, group)
 		end
 	end
 	if isWall(n) and math.random() < profile.Drip then
@@ -535,6 +560,10 @@ local function spatter(surface: Surface, k: number, slide: Vector3)
 	local plane2 = n:Cross(plane1)
 	local bias = inPlane(slide, n)
 	local count = math.floor(6 + 7 * k)
+	-- Streaks are all one colour and never change it, so they may share a height; their end drops
+	-- (discs) take their own.
+	local group = SurfaceLayers.group()
+	local streakLook = SurfaceLayers.look(bloodColor(1, surface.Kind), Enum.Material.SmoothPlastic)
 	for i = 1, count do
 		local angle = (i / count) * math.pi * 2 + (math.random() - 0.5) * 0.6
 		local dir = plane1 * math.cos(angle) + plane2 * math.sin(angle)
@@ -548,25 +577,28 @@ local function spatter(surface: Surface, k: number, slide: Vector3)
 			room += 0.15
 		end
 		if room > 0.2 then
-			for j, piece in { { 0, 1 }, { 0.5, 0.55 } } do
+			for _, piece in { { 0, 1 }, { 0.5, 0.55 } } do
 				local startAt = from + room * piece[1]
 				local len = room * (1 - piece[1])
+				local mid = at + dir * (startAt + len / 2)
+				local w = width * piece[2]
+				local slot = layer(mid, n, SurfaceLayers.strip(dir, len, w), GORE.SplatSeconds, group, streakLook)
 				make({
 					Material = Enum.Material.SmoothPlastic,
 					Reflectance = profile.Shine,
 					Color = bloodColor(1, surface.Kind),
-					Size = Vector3.new(width * piece[2], 0.03, len),
-					CFrame = onSurface(at + dir * (startAt + len / 2) + n * (0.03 + j * 0.002), n, dir),
-				}, GORE.SplatSeconds, surface.Part)
+					Size = Vector3.new(w, 0.03, len),
+					CFrame = onSurface(mid + n * SurfaceLayers.offset(slot, 0.03), n, dir),
+				}, GORE.SplatSeconds, surface.Part, false, slot)
 			end
 			disc(
 				at + dir * (from + room),
 				n,
 				width * 2.2,
 				bloodColor(2, surface.Kind),
-				0.034,
 				profile.Shine,
-				surface.Part
+				surface.Part,
+				group
 			)
 		end
 	end
@@ -605,7 +637,7 @@ local function spray(surface: Surface, incoming: Vector3, count: number, k: numb
 		local dir, speed, start
 		if isWall(n) then
 			-- Against a wall: drops skim out across the surface and land in a ring around the impact.
-			dir = (radial - n * (0.03 + math.random() * 0.22)).Unit
+			dir = (radial - n * (0.03 + math.random() * 0.22)).Unit -- zfight-ok: a direction tilt, not a position
 			speed = (7 + math.random() * 12) * (0.7 + k * 0.6)
 			start = at + n * 0.15
 		else
@@ -728,6 +760,9 @@ type Impact = {
 -- placed only where the surface continues.
 local function cracks(surface: Surface, impact: Impact, color: Color3, count: number, reach: number)
 	local at, n = surface.Position, surface.Normal
+	-- One colour throughout: the segments may share a height where they cross.
+	local group = SurfaceLayers.group()
+	local look = SurfaceLayers.look(color, Enum.Material.SmoothPlastic)
 	local plane1 = tangent(n)
 	local plane2 = n:Cross(plane1)
 	for i = 1, count do
@@ -747,42 +782,72 @@ local function cracks(surface: Surface, impact: Impact, color: Color3, count: nu
 			if not supported(b, at, n) then
 				break
 			end
+			local w = math.max(0.09 - travelled * 0.02, 0.03)
+			local mid = (a + b) / 2
+			local slot = layer(mid, n, SurfaceLayers.strip(heading, seg + 0.04, w), GORE.GougeSeconds, group, look)
 			make({
 				Material = Enum.Material.SmoothPlastic,
 				Color = color,
-				Size = Vector3.new(math.max(0.09 - travelled * 0.02, 0.03), 0.03, seg + 0.04),
-				CFrame = onSurface((a + b) / 2 + n * 0.03, n, heading),
-			}, GORE.GougeSeconds, surface.Part)
+				Size = Vector3.new(w, 0.03, seg + 0.04),
+				CFrame = onSurface(mid + n * SurfaceLayers.offset(slot, 0.03), n, heading),
+			}, GORE.GougeSeconds, surface.Part, false, slot)
 			a = b
 			travelled += seg
 		end
 	end
 end
 
--- A flat mark shaped like the body print (discs along the axis), fitted to the surface.
+-- A flat mark shaped like the body print: a capsule along the axis (a strip with a disc on each end),
+-- fitted to the surface. The end discs overlap the strip, so they sit a layer above it (SurfaceLayers):
+-- two heights per print, however long it is.
 local function bodyPrint(
 	surface: Surface,
 	impact: Impact,
 	radius: number,
 	color: Color3,
 	material: Enum.Material,
-	lift: number,
+	top: number, -- wanted height of its top face (each layer of crater shading a step above the last)
 	transparency: number
 )
 	local at, n = surface.Position, surface.Normal
-	local major = radius * impact.Elongation
-	local count = math.max(1, math.ceil((impact.Elongation - 1) * 2.5) + 1)
-	for i = 1, count do
-		local t = if count == 1 then 0 else ((i - 1) / (count - 1)) * 2 - 1
-		make({
-			Shape = Enum.PartType.Cylinder,
-			Material = material,
-			Color = color,
-			Transparency = transparency,
-			Size = Vector3.new(0.06, radius * 2, radius * 2),
-			CFrame = flat(at + impact.Axis * (major - radius) * t + n * lift, n, 0),
-		}, GORE.GougeSeconds + math.random() * 3, surface.Part)
+	local half = radius * impact.Elongation - radius -- centre to each end disc
+	-- One life for the whole print, so its pieces fade together.
+	local life = GORE.GougeSeconds + math.random() * 3
+	local group = SurfaceLayers.group()
+	local look = SurfaceLayers.look(color, material, transparency)
+	local function piece(
+		spot: Vector3,
+		footprint: SurfaceLayers.Footprint,
+		props: { [string]: any },
+		frame: (number) -> CFrame
+	)
+		local slot = layer(spot, n, footprint, life, group, look, top)
+		props.Material = material
+		props.Color = color
+		props.Transparency = transparency
+		props.CFrame = frame(SurfaceLayers.offset(slot, 0.06))
+		make(props, life, surface.Part, false, slot)
 	end
+	local function endDisc(spot: Vector3)
+		piece(spot, radius, {
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(0.06, radius * 2, radius * 2),
+		}, function(lift)
+			return flat(spot + n * lift, n, 0)
+		end)
+	end
+	if half < 0.05 then
+		endDisc(at)
+		return
+	end
+	piece(at, SurfaceLayers.strip(impact.Axis, half * 2, radius * 2), {
+		Size = Vector3.new(radius * 2, 0.06, half * 2),
+	}, function(lift)
+		return onSurface(at + n * lift, n, impact.Axis)
+	end)
+	local axis = inPlane(impact.Axis, n) or tangent(n)
+	endDisc(at + axis * half)
+	endDisc(at - axis * half)
 end
 
 -- Rock slabs bursting up out of the surface (anime-battleground style). Each slab takes the look of
@@ -1011,10 +1076,10 @@ local function crater(surface: Surface, impact: Impact)
 	plough(flapParts, at, major * 1.2)
 	table.insert(circles, { Center = at, Radius = major * 1.3, Expires = os.clock() + life })
 	-- Turned earth across the floor, darker toward a damp middle: shading that reads as a bowl.
-	bodyPrint(fitted, impact, radius * 1.15, EARTH, Enum.Material.Ground, 0.03, 0)
-	bodyPrint(fitted, impact, radius * 0.8, EARTH:Lerp(MUD, 0.45), Enum.Material.Ground, 0.045, 0)
-	bodyPrint(fitted, impact, radius * 0.5, MUD, Enum.Material.Mud, 0.06, 0)
-	bodyPrint(fitted, impact, radius * 0.25, MUD:Lerp(BLACK, 0.35), Enum.Material.Mud, 0.075, 0)
+	bodyPrint(fitted, impact, radius * 1.15, EARTH, Enum.Material.Ground, 0.06, 0)
+	bodyPrint(fitted, impact, radius * 0.8, EARTH:Lerp(MUD, 0.45), Enum.Material.Ground, 0.075, 0)
+	bodyPrint(fitted, impact, radius * 0.5, MUD, Enum.Material.Mud, 0.09, 0)
+	bodyPrint(fitted, impact, radius * 0.25, MUD:Lerp(BLACK, 0.35), Enum.Material.Mud, 0.105, 0)
 	-- The raised lip all the way round.
 	berm(fitted, impact, radius * 1.15, 0.35 + 0.55 * k, life)
 	-- Clods of earth and grass spilled across the crater and just past its rim.
@@ -1065,7 +1130,7 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 		if not (hard and not isWall(n) and crater(surface, impact)) then
 			-- Lighter landings (or no room for a crater) just scuff the dirt.
 			if fitEllipse(surface.Position, n, impact.Axis, 0.9 * impact.Elongation, 0.9, 0.5) then
-				bodyPrint(surface, impact, 0.7 + 0.5 * k, DIRT, Enum.Material.Ground, 0.03, 0.15)
+				bodyPrint(surface, impact, 0.7 + 0.5 * k, DIRT, Enum.Material.Ground, 0.06, 0.15)
 			end
 			dusty(k, surface.Position + n * 0.4, DIRT, math.floor(8 + 14 * k), 8 + 10 * k, 0.8)
 		end
@@ -1110,7 +1175,7 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 			0.6 + 0.6 * k,
 			surface.Color:Lerp(BLACK, 0.4),
 			Enum.Material.SmoothPlastic,
-			0.025,
+			0.055,
 			0.55
 		)
 		debris(surface, along, math.floor(2 + 6 * k), k)
@@ -1130,7 +1195,7 @@ local function impactMark(surface: Surface, impact: Impact, speed: number)
 			0.5 + 0.5 * k,
 			surface.Color:Lerp(BLACK, 0.45),
 			Enum.Material.SmoothPlastic,
-			0.025,
+			0.055,
 			0.5
 		)
 		dusty(k, surface.Position + n * 0.4, Color3.fromRGB(200, 196, 186), math.floor(10 + 16 * k), 8 + 10 * k, 0.8)
@@ -1143,7 +1208,7 @@ end
 -- One stretch of drag line between two ground points, in short pieces that each sit on the real
 -- ground: a trench on soil, a scuff on hard surfaces, nothing on hedges. Pieces narrow or stop at
 -- edges, skip inside craters, and plough old rim flaps / trench edges out of the way.
-local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number)
+local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number, group: number)
 	local along = b - a
 	local length = along.Magnitude
 	if length < 0.05 then
@@ -1165,7 +1230,7 @@ local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number)
 		if nearFurniture(center, width / 2 + 0.5) then
 			continue -- the trench stops short of tables and chairs
 		end
-		local frame = onSurface(center + n * 0.04, n, dir)
+		local frame = onSurface(center + n * 0.04, n, dir) -- zfight-ok: anchors the raised turf edges, not a flat mark
 		local right = frame.RightVector
 		-- Narrow the line where the ground runs out at the sides.
 		local w = width
@@ -1184,22 +1249,45 @@ local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number)
 			local life = GORE.GougeSeconds + math.random() * 3
 			if not inCrater(center) then
 				-- Ragged, not ruler-straight: each piece a touch wider or narrower and slightly turned.
-				local wobble = frame * CFrame.Angles(0, (math.random() - 0.5) * 0.12, 0)
+				-- Each piece is its own earth tone, so overlapping pieces (and the furrow on top) each
+				-- take their own height (SurfaceLayers).
+				local turn = CFrame.Angles(0, (math.random() - 0.5) * 0.12, 0)
 				local wi = w * (0.85 + math.random() * 0.3)
+				local tone = EARTH:Lerp(MUD, math.random() * 0.25)
+				local slot = layer(
+					center,
+					n,
+					SurfaceLayers.strip(dir, step + 0.35, wi * 1.05),
+					life,
+					group,
+					SurfaceLayers.look(tone, Enum.Material.Ground),
+					0.1
+				)
 				make({
 					Material = Enum.Material.Ground,
-					Color = EARTH:Lerp(MUD, math.random() * 0.25),
+					Color = tone,
 					Size = Vector3.new(wi, 0.12, step + 0.3),
-					CFrame = wobble,
-				}, life, surface.Part)
+					CFrame = onSurface(center + n * SurfaceLayers.offset(slot, 0.12), n, dir) * turn,
+				}, life, surface.Part, false, slot)
 				-- The darker gouged furrow shows how hard it dug: wide when fast, narrowing as it slows.
 				if depth > 0.2 then
+					local furrow = EARTH:Lerp(MUD, 0.6)
+					local fw = wi * 0.5 * depth
+					local deep = layer(
+						center,
+						n,
+						SurfaceLayers.strip(dir, step + 0.35, fw * 1.05),
+						life,
+						group,
+						SurfaceLayers.look(furrow, Enum.Material.Ground),
+						0.105
+					)
 					make({
 						Material = Enum.Material.Ground,
-						Color = EARTH:Lerp(MUD, 0.6),
-						Size = Vector3.new(wi * 0.5 * depth, 0.13, step + 0.3),
-						CFrame = wobble,
-					}, life, surface.Part)
+						Color = furrow,
+						Size = Vector3.new(fw, 0.13, step + 0.3),
+						CFrame = onSurface(center + n * SurfaceLayers.offset(deep, 0.13), n, dir) * turn,
+					}, life, surface.Part, false, deep)
 				end
 			end
 			for _, side in { -1, 1 } do
@@ -1250,13 +1338,23 @@ local function dragSegment(a: Vector3, b: Vector3, width: number, depth: number)
 			registered = true
 		elseif surface.Kind ~= "Foliage" then
 			-- Hard ground: a translucent scuff, darker on light surfaces.
+			local tone = surface.Color:Lerp(BLACK, 0.5)
+			local slot = layer(
+				center,
+				n,
+				SurfaceLayers.strip(dir, step + 0.1, w * 0.6),
+				GORE.GougeSeconds,
+				group,
+				SurfaceLayers.look(tone, Enum.Material.SmoothPlastic, 0.45),
+				0.055
+			)
 			make({
 				Material = Enum.Material.SmoothPlastic,
-				Color = surface.Color:Lerp(BLACK, 0.5),
+				Color = tone,
 				Transparency = 0.45,
 				Size = Vector3.new(w * 0.6, 0.03, step + 0.1),
-				CFrame = frame,
-			}, GORE.GougeSeconds, surface.Part)
+				CFrame = onSurface(center + n * SurfaceLayers.offset(slot, 0.03), n, dir),
+			}, GORE.GougeSeconds, surface.Part, false, slot)
 			-- Ground ripping up along the edges as the body ploughs through.
 			if math.random() < 0.2 * depth then
 				local side = if math.random() < 0.5 then -1 else 1
@@ -1285,6 +1383,7 @@ local function carve(character: Model, k: number, bloody: boolean)
 	local torso: BasePart = found
 	carveCount += 1
 	local my = carveCount
+	local group = SurfaceLayers.group() -- the whole drag line
 	carving[character] = my
 	task.spawn(function()
 		local last: Vector3? = nil
@@ -1310,7 +1409,7 @@ local function carve(character: Model, k: number, bloody: boolean)
 				local pace = math.clamp(sliding / 45, 0.35, 1.1)
 				local width = (1.3 + 1.3 * sideways) * (0.8 + 0.5 * k) * pace -- about a body wide
 				if last and (hit.Position - last).Magnitude > 0.5 then
-					dragSegment(last, hit.Position, width, pace)
+					dragSegment(last, hit.Position, width, pace, group)
 					local surface = fromHit(hit)
 					lastSurface = surface
 					if math.random() < 0.3 then

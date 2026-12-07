@@ -1,0 +1,22 @@
+# No Z-fighting (see CLAUDE.md): runs every check in tools/zfight on each push and pull request.
+name: No Z-fighting
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  zfight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lune
+        run: |
+          # Same version as rokit.toml.
+          curl -fsSL -o lune.zip https://github.com/lune-org/lune/releases/download/v0.11.1/lune-0.11.1-linux-x86_64.zip
+          unzip -q lune.zip -d "$HOME/.lune"
+          chmod +x "$HOME/.lune/lune"
+          echo "$HOME/.lune" >> "$GITHUB_PATH"
+      - name: Z-fighting check
+        run: lune run tools/zfight/check

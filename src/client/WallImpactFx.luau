@@ -12,6 +12,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local SurfaceLayers = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("SurfaceLayers"))
 
 local Fx: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Fx")
 
@@ -40,6 +41,9 @@ end
 -- The material the current impact is drawn on: cracks and chips stop where the wall changes material
 -- (a crack in brick doesn't run on across the window or the wooden frame next to it).
 local drawingOn: Enum.Material? = nil
+-- Everything one impact draws is one SurfaceLayers group: its cracks share a height where they
+-- cross (same colour), and each ring of chips sits on its own.
+local drawingGroup: number? = nil
 
 -- The wall surface at `p` (facing `n`), or nil where the wall doesn't continue (the hole, an edge, or
 -- a different material).
@@ -51,7 +55,13 @@ local function onWall(p: Vector3, n: Vector3): RaycastResult?
 	return nil
 end
 
-local function mark(props: { [string]: any }, at: Vector3, life: number, class: string?): BasePart
+local function mark(
+	props: { [string]: any },
+	at: Vector3,
+	life: number,
+	class: string?,
+	slot: SurfaceLayers.Slot?
+): BasePart
 	local part = Instance.new(class or "Part") :: BasePart
 	part.Anchored = true
 	part.CanCollide = false
@@ -65,6 +75,9 @@ local function mark(props: { [string]: any }, at: Vector3, life: number, class: 
 		(part :: any)[k] = v
 	end
 	part.Parent = folder
+	if slot then
+		SurfaceLayers.bind(slot, part)
+	end
 	table.insert(marks, { Part = part, At = at, Expires = os.clock() + life })
 	if #marks > MAX_MARKS then
 		local old = table.remove(marks, 1)
@@ -90,13 +103,20 @@ local function line(
 	if length < 0.05 then
 		return
 	end
-	local mid = (a + b) / 2 + n * 0.03
+	local slot = SurfaceLayers.reserve((a + b) / 2, n, SurfaceLayers.strip(b - a, length + width * 0.5, width), {
+		Group = drawingGroup,
+		Look = SurfaceLayers.look(color, Enum.Material.SmoothPlastic, transparency),
+		Life = life,
+		Top = 0.04,
+	})
+	local lift = n * SurfaceLayers.offset(slot, 0.02)
+	local mid = (a + b) / 2 + lift
 	mark({
 		Size = Vector3.new(width, 0.02, length + width * 0.5),
-		CFrame = CFrame.lookAt(mid, b + n * 0.03, n),
+		CFrame = CFrame.lookAt(mid, b + lift, n),
 		Color = color,
 		Transparency = transparency,
-	}, at, life)
+	}, at, life, nil, slot)
 end
 
 -- One jagged crack walking outward from `from` along `dir`; returns its points (for glass rings).
@@ -161,13 +181,14 @@ local function chips(
 	count: number,
 	color: Color3,
 	material: Enum.Material,
-	lift: number,
+	top: number, -- wanted height of the chips' top faces
 	chance: number,
 	life: number,
 	shape: ((Vector3) -> number)?
 )
 	local plane1 = tangent(n)
 	local plane2 = n:Cross(plane1)
+	local look = SurfaceLayers.look(color, material)
 	for i = 1, count do
 		if math.random() > chance then
 			continue
@@ -181,12 +202,20 @@ local function chips(
 		end
 		local along = (out + (plane1 * (math.random() - 0.5) + plane2 * (math.random() - 0.5)) * 0.6).Unit
 		local size = (r1 - r0) * (0.6 + math.random() * 0.7) + 0.25
+		local across, length = size * (0.8 + math.random() * 0.8), size * (0.5 + math.random() * 0.5)
+		local slot = SurfaceLayers.reserve(
+			hit.Position,
+			n,
+			SurfaceLayers.strip(along, length, across),
+			{ Group = drawingGroup, Look = look, Life = life, Top = top }
+		)
+		local lift = n * SurfaceLayers.offset(slot, 0.04)
 		mark({
-			Size = Vector3.new(size * (0.8 + math.random() * 0.8), 0.04, size * (0.5 + math.random() * 0.5)),
-			CFrame = CFrame.lookAt(hit.Position + n * lift, hit.Position + n * lift + along, n),
+			Size = Vector3.new(across, 0.04, length),
+			CFrame = CFrame.lookAt(hit.Position + lift, hit.Position + lift + along, n),
 			Color = color,
 			Material = material,
-		}, center, life, if math.random() < 0.5 then "WedgePart" else "Part")
+		}, center, life, if math.random() < 0.5 then "WedgePart" else "Part", slot)
 	end
 end
 
@@ -328,6 +357,7 @@ local function impact(
 		return -- nothing of this wall left around the hole to draw on
 	end
 	drawingOn = material
+	drawingGroup = SurfaceLayers.group()
 
 	-- Radial cracks.
 	local count = if glass then math.floor(10 + 4 * k) else math.floor((if through then 8 else 5) + 4 * k)
@@ -387,7 +417,7 @@ local function impact(
 			math.floor(12 + 6 * k),
 			color:Lerp(BLACK, 0.45),
 			material,
-			0.05,
+			0.07,
 			0.9,
 			life,
 			shape
@@ -400,7 +430,7 @@ local function impact(
 			math.floor(10 + 6 * k),
 			color:Lerp(WHITE, 0.12),
 			material,
-			0.04,
+			0.06,
 			0.55,
 			life,
 			shape

@@ -1,0 +1,12 @@
+#!/bin/sh
+# No Z-fighting (see CLAUDE.md). Enabled per clone with:  git config core.hooksPath .githooks
+# The map scan takes about 90s, so it only runs when a map/ file is staged.
+if ! command -v lune >/dev/null 2>&1; then
+	echo "pre-commit: lune not found; install the toolchain with 'rokit install' (Z-fighting check skipped)" >&2
+	exit 0
+fi
+if git diff --cached --name-only | grep -q '^map/'; then
+	lune run tools/zfight/check
+else
+	lune run tools/zfight/check --quick
+fi
