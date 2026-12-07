@@ -12,6 +12,34 @@ local FxRemote: RemoteEvent = ReplicatedStorage:WaitForChild("Remotes"):WaitForC
 
 local GroundFx = {}
 
+-- The body's head-to-feet axis right now (the hole it smashes takes this shape).
+local function bodyAxis(character: Model): Vector3?
+	local torso = character:FindFirstChild("UpperTorso")
+	return if torso and torso:IsA("BasePart") then torso.CFrame.UpVector else nil
+end
+
+-- The shockwave of a smash-through shoves loose debris already lying around (earlier rubble, chair
+-- pieces) away from the hole, so the scene reacts instead of just adding more on top. Bodies and
+-- anything anchored are left alone.
+local SCATTER_RADIUS = 12
+local function scatter(character: Model, at: Vector3, strength: number)
+	for _, part in workspace:GetPartBoundsInRadius(at, SCATTER_RADIUS) do
+		if part.Anchored or part:IsDescendantOf(character) then
+			continue
+		end
+		local model = part:FindFirstAncestorOfClass("Model")
+		if model and model:FindFirstChildOfClass("Humanoid") then
+			continue -- someone's body: Collateral decides who gets knocked over
+		end
+		local away = part.Position - at
+		local d = away.Magnitude
+		local push = (10 + 16 * strength) * (1 - d / SCATTER_RADIUS)
+		if push > 0 then
+			part.AssemblyLinearVelocity += (if d > 0.1 then away.Unit else Vector3.yAxis) * push + Vector3.yAxis * push * 0.4
+		end
+	end
+end
+
 local function isGlass(part: Instance): boolean
 	return part:IsA("BasePart") and (part.Material == Enum.Material.Glass or part.Material == Enum.Material.Ice)
 end
@@ -65,16 +93,33 @@ local function passThrough(part: Instance)
 end
 
 -- Smash through `part` (or pass through it when it can't break). True if the body goes on.
-local function goThrough(character: Model, part: Instance, at: Vector3, normal: Vector3, strength: number, velocity: Vector3, power: number?): boolean
+-- `chained` (the look-ahead path) carries on from the course it's already held on, so walls in a row
+-- each take the same clean share off.
+local function goThrough(
+	character: Model,
+	part: Instance,
+	at: Vector3,
+	normal: Vector3,
+	strength: number,
+	velocity: Vector3,
+	power: number?,
+	chained: boolean?
+): boolean
 	local kind = VoxelBreak.kindOf(part)
-	local broke = VoxelBreak.punch(part, at, normal, strength, velocity)
+	local color = if part:IsA("BasePart") then part.Color else nil
+	local broke, mix = VoxelBreak.punch(part, at, normal, strength, velocity, bodyAxis(character))
 	if not broke and not (power and passThrough(part)) then
 		return false
 	end
 	local hold = if power then Config.Breach.HoldSeconds else Config.Voxel.HoldSeconds
-	Ragdoll.holdCourse(character, velocity * keepFor(part, power), hold)
+	if chained then
+		Ragdoll.carryThrough(character, keepFor(part, power), hold)
+	else
+		Ragdoll.holdCourse(character, velocity * keepFor(part, power), hold)
+	end
 	if broke then
-		FxRemote:FireAllClients("Break", character, at, kind, strength, true)
+		scatter(character, at, strength)
+		FxRemote:FireAllClients("Break", character, at, kind, strength, true, normal, velocity, color, mix)
 	end
 	return true
 end
@@ -92,8 +137,9 @@ local function onSlam(character: Model, at: Vector3, normal: Vector3, speed: num
 		if power or speed >= V.PunchSpeed or (glass and speed >= V.GlassPunchSpeed) then
 			goThrough(character, part, at, normal, math.max(strength, power or 0), velocity, power)
 		elseif speed >= V.MinSpeed then
-			if VoxelBreak.hit(part, at, normal, strength, velocity) then
-				FxRemote:FireAllClients("Break", character, at, VoxelBreak.kindOf(part), strength, false)
+			local color = if part:IsA("BasePart") then part.Color else nil
+			if VoxelBreak.dent(part, at, normal, strength, velocity) then
+				FxRemote:FireAllClients("Break", character, at, VoxelBreak.kindOf(part), strength, false, normal, velocity, color)
 			end
 		end
 	end
@@ -127,7 +173,7 @@ local function onApproach(
 		return -- not hard enough: it'll hit the wall and dent it (handled by the slam)
 	end
 	local strength = math.max(math.clamp((speed - V.MinSpeed) / 110, 0, 1), power or 0)
-	if goThrough(character, part, at, normal, strength, velocity, power) then
+	if goThrough(character, part, at, normal, strength, velocity, power, true) then
 		FxRemote:FireAllClients("Breakthrough", character, at, normal, velocity, strength)
 		if speed >= Config.Gore.BloodMinSpeed then
 			-- Just a mist of blood: the hole leaves nothing to splat on, and no extra debris.

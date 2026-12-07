@@ -60,9 +60,9 @@ Config.LaunchSpeed = { MinOut = 95, MaxOut = 140, MinUp = 92, MaxUp = 120 }
 -- MAX: a LAUNCH with a full bar (Power or more) sends them REALLY far, about 650 studs (730 aimed at
 -- 45 degrees), usually into or over the buildings. Ragdoll = seconds before they're put back in their chair.
 Config.MaxLaunch = { Power = 0.96, Out = 325, Up = 195, Ragdoll = 6.5, ChairBreak = 70 }
--- LAUNCH bodies spiral head-first like a thrown football (rad/s around the flight path) until
--- they land or MaxSeconds pass.
-Config.Spiral = { Rate = 16, MaxSeconds = 3 }
+-- LAUNCH bodies fly back-first, facing whoever hit them (chest toward the blow), until they land or
+-- MaxSeconds pass.
+Config.Flight = { MaxSeconds = 3 }
 -- Before the power meter the attacker aims the hit: Yaw = degrees left/right of straight back,
 -- Pitch = launch height angle. Unaimed hits use each tier's natural angle.
 Config.Aim = {
@@ -88,16 +88,23 @@ Config.Gore = {
 	GougeSeconds = 20, -- craters and trenches fade after this long
 	MaxParts = 900,
 }
--- Bodies react to the craters they dig (server Craters). Forward speed is always kept in full; these
--- only set the lift and tumble.
+-- Bodies react to the craters they dig (server Craters). A small crater (K below BlowOutK; K is the
+-- crater size, (landing speed - Gore.BloodMinSpeed) / 130, about 0.28 for the smallest) keeps the body: it stops dead and lies in it.
+-- A big one blows it back out, keeping its forward speed; these set the lift and tumble.
 Config.Craters = {
-	Bounce = 0.3, -- share of the landing speed that blows the body back up out of a new crater
+	BlowOutK = 0.5, -- about 83 studs/s into the ground: below this the body stays in its crater
+	SmallKeep = 0.08, -- share of the slide a body keeps when it lands in a small crater
+	RimLip = 0.45, -- studs high: the invisible lip round a crater that stops a limp body skidding out
+	RimLipGrow = 0.5, -- extra lip height at the hardest landing
+	RimDelay = 0.5, -- seconds before the lip turns solid (the digging body is still in it)
+	SettlePull = 22, -- studs/s per second: how hard a slow body is drawn to the middle of the crater it lies in
+	Bounce = 0.3, -- share of the landing speed that blows the body back up out of a big crater
 	MinUp = 14, -- studs/s up, at least (rim kicks use half)
 	MaxUp = 42,
 	Tumble = 7, -- rad/s forward roll when it bursts out
 	HoldSeconds = 0.15, -- held on the blow-out line this long so dragging limbs can't slow it
 	RimLift = 0.35, -- share of a sliding body's forward speed turned into lift off a crater's rim
-	RimMinSpeed = 14, -- studs/s sliding speed needed to kick off a rim
+	RimMinSpeed = 25, -- studs/s: slower than this inside a crater, it settles; faster, it's kicked off the far rim
 	RimHeight = 3.5, -- studs above/below the crater a torso can be and still count as in it
 }
 -- Voxel destruction where a body slams into a wall (house, hedges, any plain block in the map).
@@ -105,11 +112,11 @@ Config.Craters = {
 Config.Voxel = {
 	MinSpeed = 35, -- studs/s into the wall to break it
 	Size = 1,
-	MinRadius = 1.2,
-	MaxRadius = 2.6,
-	MinDepth = 0.6,
-	MaxDepth = 1.6,
-	MaxDebris = 10, -- chunks that fly off per hit (the rest of the knocked-out ones just vanish)
+	MinRadius = 2.0,
+	MaxRadius = 3.4,
+	MinDepth = 1.8,
+	MaxDepth = 3.6,
+	MaxDebris = 16, -- chunks that fly off per hit (the rest of the knocked-out ones just vanish)
 	PunchVoxel = 2, -- chunk size when a body smashes through: bold, jagged holes you can see through
 	RestoreSeconds = 20, -- a wall repairs itself this long after its last hit
 	-- Thrown through: at PunchSpeed (or GlassPunchSpeed for windows) the body smashes a hole right
@@ -119,11 +126,14 @@ Config.Voxel = {
 	GlassPunchSpeed = 25,
 	PunchRadius = 3.5,
 	PunchGrow = 1.5,
+	TunnelDepth = 5, -- studs: a punch into a solid block thicker than 3 (a building's core) tunnels this deep
+	TunnelGrow = 4, -- extra tunnel depth at the hardest hit
 	PunchKeep = 0.85, -- per wall smashed through (anime-style: it barely slows the body down)
 	GlassKeep = 0.95,
 	PassSeconds = 0.5, -- the hole's edges ignore ragdolls this long so limbs can't snag on them
 	HoldSeconds = 0.5, -- after smashing through, the body is held on course this long (rubble can't deflect it)
 	RubbleDensity = 0.1, -- smashed chunks are this light, so the body shoves them aside
+	RubbleSeconds = 9, -- chunks lie in a pile this long (plus up to 3s) before settling into the ground
 }
 -- Breach: LAUNCH and MAX hits go through EVERY wall they reach (any building), however slow, until the
 -- body is below MinSpeed into the wall. Power 0..1 comes from the hit: a LAUNCH is 0..LaunchPower (by
@@ -153,6 +163,8 @@ Config.KnockSpeed = { Out = 38, Up = 27 }
 -- Ragdolling hits smash the loser's chair; pieces fly back at about this speed (studs/s).
 -- The chair rebuilds itself before the loser is put back in it.
 Config.ChairBreak = { Hard = 22, Launch = 38 }
+-- A chair only throws up dust when its break force passes MinForce (a light slap breaks it with none).
+Config.ChairDust = { MinForce = 30 }
 -- A flying ragdoll that crashes into someone else (or their chair) knocks them down too: they go
 -- limp, their chair breaks, and after Seconds they're put back where they were (in the chair, or on
 -- the spot they were standing). Push = share of the flyer's speed passed on, plus a little lift.

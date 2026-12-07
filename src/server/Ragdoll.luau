@@ -20,7 +20,18 @@ Ragdoll.RUBBLE_GROUP = "Rubble"
 -- A breaching body (LAUNCH/MAX hit) is a ragdoll that also ignores rubble: the chunks it smashes loose
 -- fly along with it and would otherwise keep slowing it down.
 Ragdoll.BREACH_GROUP = "Breaching"
-for _, group in { Ragdoll.GROUP, Ragdoll.DEBRIS_GROUP, Ragdoll.PASS_GROUP, Ragdoll.RUBBLE_GROUP, Ragdoll.BREACH_GROUP } do
+-- Invisible crater rims: solid to limp bodies only, so walking players never snag on them.
+Ragdoll.RIM_GROUP = "CraterRim"
+for _, group in
+	{
+		Ragdoll.GROUP,
+		Ragdoll.DEBRIS_GROUP,
+		Ragdoll.PASS_GROUP,
+		Ragdoll.RUBBLE_GROUP,
+		Ragdoll.BREACH_GROUP,
+		Ragdoll.RIM_GROUP,
+	}
+do
 	if not PhysicsService:IsCollisionGroupRegistered(group) then
 		PhysicsService:RegisterCollisionGroup(group)
 	end
@@ -35,6 +46,9 @@ PhysicsService:CollisionGroupSetCollidable(Ragdoll.BREACH_GROUP, Ragdoll.RUBBLE_
 -- Rubble spawns overlapping itself and the chair pieces; keep those apart so nothing explodes.
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.RUBBLE_GROUP, Ragdoll.RUBBLE_GROUP, false)
 PhysicsService:CollisionGroupSetCollidable(Ragdoll.RUBBLE_GROUP, Ragdoll.DEBRIS_GROUP, false)
+for _, other in { "Default", Ragdoll.DEBRIS_GROUP, Ragdoll.PASS_GROUP, Ragdoll.RUBBLE_GROUP, Ragdoll.RIM_GROUP } do
+	PhysicsService:CollisionGroupSetCollidable(Ragdoll.RIM_GROUP, other, false)
+end
 
 -- [joint name] = { cone degrees, twist degrees }
 local LIMITS: { [string]: { number } } = {
@@ -53,9 +67,35 @@ local LIMITS: { [string]: { number } } = {
 	LeftAnkle = { 30, 10 },
 	RightAnkle = { 30, 10 },
 }
-local FRICTION = 6
+local FRICTION = 4 -- joint friction on the ground: limbs flop with weight, not like spaghetti
+local AIR_FRICTION = 0.5 -- while flying back from a launch: loose, so the limbs swing and trail freely
 
 -- The pan hits the head, so the head leads and the extremities trail behind (a whip, not a plank).
+-- WHIP_AMOUNT scales how much of that spread is applied at launch (1 = all of it).
+local WHIP_AMOUNT = 0.6
+-- Limb flail while flying: rad/s per second of random-phase swing added to arms, legs and head.
+local FLAIL = 60
+-- Wind. Roblox has no air drag, and in free fall gravity pulls every part the same, so a flying ragdoll
+-- keeps whatever pose it left the chair in, like a statue. So each limb is pushed back against the
+-- body's flight (studs/s per second, per stud/s of the body's speed; light extremities the most) and
+-- the torso forward by the same momentum: the limbs trail and flap, and the body's path is unchanged.
+local WIND: { [string]: number } = {
+	LeftHand = 0.9,
+	RightHand = 0.9,
+	LeftFoot = 0.8,
+	RightFoot = 0.8,
+	LeftLowerArm = 0.7,
+	RightLowerArm = 0.7,
+	LeftLowerLeg = 0.6,
+	RightLowerLeg = 0.6,
+	LeftUpperArm = 0.45,
+	RightUpperArm = 0.45,
+	LeftUpperLeg = 0.35,
+	RightUpperLeg = 0.35,
+	Head = 0.25,
+}
+local WIND_MIN = 20 -- studs/s: slower than this, no wind
+local WIND_MAX = 220 -- studs/s per second: cap, so a MAX launch doesn't tear the limbs taut
 local WHIP: { [string]: number } = {
 	Head = 1.25,
 	UpperTorso = 1.12,
@@ -97,7 +137,7 @@ type Saved = {
 	Made: { Instance },
 	SeatWatch: RBXScriptConnection?,
 	GroundWatch: RBXScriptConnection?,
-	Hold: { Velocity: Vector3, Until: number }?,
+	Hold: { Velocity: Vector3, Start: number, Until: number }?,
 	Breach: number?, -- 0..1 on LAUNCH/MAX hits: goes through every wall it reaches (Config.Breach)
 }
 local saved: { [Model]: Saved } = {}
@@ -143,35 +183,79 @@ function Ragdoll.isRagdolled(character: Model): boolean
 	return saved[character] ~= nil
 end
 
--- Keeps a ragdolled body moving at `velocity` (used after it smashes through a wall, so it carries on
--- into the room instead of stopping dead at the hole).
--- Adds `delta` to every assembly in the body once (the root and lower torso share one).
-local function nudge(character: Model, delta: Vector3)
-	local done = {}
+-- The body's assemblies (the root and lower torso share one), with the whole body's centre of mass
+-- and its velocity. Momentum is steered by this, never by one limb: a tumbling torso's own velocity
+-- swings around as it spins, so matching it makes the whole body jitter.
+type Motion = { Roots: { BasePart }, Center: Vector3, Velocity: Vector3 }
+local function motionOf(character: Model): Motion?
+	local roots, done = {}, {}
+	local mass, weighted, momentum = 0, Vector3.zero, Vector3.zero
 	for _, part in character:GetChildren() do
 		if part:IsA("BasePart") then
 			local root = part.AssemblyRootPart or part
 			if not done[root] then
 				done[root] = true
-				root.AssemblyLinearVelocity += delta
+				table.insert(roots, root)
+				local m = root.AssemblyMass
+				mass += m
+				weighted += root.AssemblyCenterOfMass * m
+				momentum += root.AssemblyLinearVelocity * m
 			end
 		end
 	end
+	if mass <= 0 then
+		return nil
+	end
+	return { Roots = roots, Center = weighted / mass, Velocity = momentum / mass }
+end
+
+-- Adds `delta` to the whole body's velocity (every limb's own swing is kept).
+local function nudge(motion: Motion, delta: Vector3)
+	for _, root in motion.Roots do
+		root.AssemblyLinearVelocity += delta
+	end
+end
+
+-- Adds `delta` to the whole limp body's velocity.
+function Ragdoll.nudge(character: Model, delta: Vector3)
+	local motion = saved[character] and motionOf(character)
+	if motion then
+		nudge(motion, delta)
+	end
+end
+
+-- The body's overall velocity (centre of mass), or nil if it isn't limp.
+function Ragdoll.velocityOf(character: Model): Vector3?
+	local motion = saved[character] and motionOf(character)
+	return motion and motion.Velocity
 end
 
 -- Keeps a ragdolled body on course at `velocity` for `seconds` (falling under gravity as normal) after
 -- it smashes through a wall: rubble it hits gets shoved aside instead of slowing or deflecting it.
--- Only the drift is corrected each frame, so the limbs still flail. Ends early on any real impact.
+-- Only the body's overall drift is corrected, so the limbs still flail and it keeps tumbling, and the
+-- correction eases off over the second half so there's no visible "let go". Ends early on any real impact.
 function Ragdoll.holdCourse(character: Model, velocity: Vector3, seconds: number)
+	local state = saved[character]
+	local motion = state and motionOf(character)
+	if not state or not motion then
+		return
+	end
+	nudge(motion, velocity - motion.Velocity)
+	local now = os.clock()
+	state.Hold = { Velocity = velocity, Start = now, Until = now + seconds }
+end
+
+-- Smashed through a wall: carry on at `keep` of the speed it had. Chained walls build on the course
+-- it's already held on, so each wall takes the same clean share off instead of a jittery reading.
+function Ragdoll.carryThrough(character: Model, keep: number, seconds: number)
 	local state = saved[character]
 	if not state then
 		return
 	end
-	local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("HumanoidRootPart")
-	if torso and torso:IsA("BasePart") then
-		nudge(character, velocity - torso.AssemblyLinearVelocity)
+	local base = if state.Hold then state.Hold.Velocity else Ragdoll.velocityOf(character)
+	if base then
+		Ragdoll.holdCourse(character, base * keep, seconds)
 	end
-	state.Hold = { Velocity = velocity, Until = os.clock() + seconds }
 end
 
 function Ragdoll.releaseCourse(character: Model)
@@ -181,30 +265,18 @@ function Ragdoll.releaseCourse(character: Model)
 	end
 end
 
--- Relaunch a limp body mid-flight: every part moves at `velocity` plus the tumble `spin` (rad/s)
--- around the body's centre of mass, so it turns over as one figure. Used when it bursts out of a
--- crater or kicks off a crater's rim.
+-- Relaunch a limp body mid-flight: its overall velocity becomes `velocity`, and the tumble `spin`
+-- (rad/s, around the centre of mass) is added on top of whatever it's already doing, so the limbs
+-- keep their swing instead of snapping stiff. Used when it bursts out of a crater or kicks off a rim.
 function Ragdoll.kick(character: Model, velocity: Vector3, spin: Vector3)
-	if not saved[character] then
+	local motion = saved[character] and motionOf(character)
+	if not motion then
 		return
 	end
-	local parts = {}
-	local mass, weighted = 0, Vector3.zero
-	for _, part in character:GetChildren() do
-		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-			table.insert(parts, part)
-			local m = part:GetMass()
-			mass += m
-			weighted += part.Position * m
-		end
-	end
-	if mass <= 0 then
-		return
-	end
-	local center = weighted / mass
-	for _, part in parts do
-		part.AssemblyLinearVelocity = velocity + spin:Cross(part.Position - center)
-		part.AssemblyAngularVelocity = spin
+	local delta = velocity - motion.Velocity
+	for _, root in motion.Roots do
+		root.AssemblyLinearVelocity += delta + spin:Cross(root.AssemblyCenterOfMass - motion.Center)
+		root.AssemblyAngularVelocity += spin
 	end
 end
 
@@ -358,6 +430,12 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?, bre
 	slamParams.FilterType = Enum.RaycastFilterType.Exclude
 	slamParams.FilterDescendantsInstances = { character }
 	slamParams.CollisionGroup = group
+	local windParts = {}
+	for _, part in character:GetChildren() do
+		if part:IsA("BasePart") and WIND[part.Name] then
+			table.insert(windParts, part)
+		end
+	end
 	local previous = torso.AssemblyLinearVelocity
 	local lastSlam = 0
 	local lastApproach = 0
@@ -390,13 +468,32 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?, bre
 		-- Course hold after a breakthrough: steer back onto the intended path (which still falls).
 		local hold = state.Hold
 		if hold then
-			if os.clock() > hold.Until then
+			local clock = os.clock()
+			local motion = motionOf(character)
+			if clock > hold.Until or not motion then
 				state.Hold = nil
 			else
 				hold.Velocity += Vector3.new(0, -workspace.Gravity * dt, 0)
-				nudge(character, hold.Velocity - torso.AssemblyLinearVelocity)
+				-- Full correction for the first half, easing to none by the end: a soft hand-off to physics.
+				local t = (clock - hold.Start) / math.max(hold.Until - hold.Start, 1e-3)
+				local grip = math.clamp(2 - 2 * t, 0, 1)
+				nudge(motion, (hold.Velocity - motion.Velocity) * grip)
 				now = torso.AssemblyLinearVelocity
 			end
+		end
+		-- Wind (see WIND): limbs trail behind the flight, the torso takes the opposite push.
+		local motion = motionOf(character)
+		local flight = motion and motion.Velocity.Magnitude or 0
+		if motion and flight > WIND_MIN and torso.AssemblyMass > 0 then
+			local back = -motion.Velocity / flight
+			local momentum = Vector3.zero
+			for _, part in windParts do
+				local dv = back * math.min(WIND[part.Name] * flight, WIND_MAX) * dt
+				part.AssemblyLinearVelocity += dv
+				momentum += dv * part.AssemblyMass
+			end
+			torso.AssemblyLinearVelocity -= momentum / torso.AssemblyMass
+			now = torso.AssemblyLinearVelocity
 		end
 		previous = now
 	end)
@@ -417,32 +514,36 @@ function Ragdoll.start(character: Model, velocity: Vector3?, spin: Vector3?, bre
 		local center = if mass > 0 then weighted / mass else root.Position
 		local omega = spin or Vector3.zero
 		for _, part in parts do
-			part.AssemblyLinearVelocity = velocity * (WHIP[part.Name] or 1) + omega:Cross(part.Position - center)
+			-- Only a hint of the whip: the full spread at launch speed snaps every joint taut in the first
+			-- frame and the whole body shudders. Softened, the head still leads and the limbs still trail.
+			local whip = 1 + ((WHIP[part.Name] or 1) - 1) * WHIP_AMOUNT
+			part.AssemblyLinearVelocity = velocity * whip + omega:Cross(part.Position - center)
 			part.AssemblyAngularVelocity = omega
 		end
 	end
 end
 
--- Football spiral: steers the torso so the head points along the flight path and spins it around
--- that axis; the limbs trail on their sockets. Lets go on landing (ground just below while
+-- Flung facing the hit: steers the torso so the chest faces back the way the blow came from (hit in
+-- the face = thrown facing the hitter), head snapped back, flying back-first. It leans further onto
+-- its back as it falls. The limbs trail on their sockets. Lets go on landing (ground just below while
 -- falling), after `maxSeconds`, or when the ragdoll stops.
-function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
+function Ragdoll.flyFacing(character: Model, maxSeconds: number)
 	local state = saved[character]
 	local torso = character:FindFirstChild("UpperTorso") :: BasePart?
 	if not state or not torso then
 		return
 	end
 	local attachment = Instance.new("Attachment")
-	attachment.Name = "SpiralAttachment"
+	attachment.Name = "FacingAttachment"
 	attachment.Parent = torso
 	local align = Instance.new("AlignOrientation")
-	align.Name = "Spiral"
+	align.Name = "Facing"
 	align.Mode = Enum.OrientationAlignmentMode.OneAttachment
 	align.Attachment0 = attachment
 	align.RigidityEnabled = false
 	align.MaxTorque = math.huge
-	align.MaxAngularVelocity = math.huge
-	align.Responsiveness = 60
+	align.MaxAngularVelocity = 18 -- capped, so it can never snap round in one frame, and the body can still tumble a little
+	align.Responsiveness = 5
 	align.CFrame = torso.CFrame
 	align.Parent = torso
 	table.insert(state.Made, align)
@@ -453,30 +554,78 @@ function Ragdoll.spiral(character: Model, rate: number, maxSeconds: number)
 	params.FilterDescendantsInstances = { character }
 	params.CollisionGroup = Ragdoll.GROUP -- ignores flying chair pieces
 
-	local angle = 0
+	-- Eases in over EASE seconds from however the body left the chair, instead of snapping round in
+	-- the first frame. Lets go gently too.
+	local EASE = 0.35
+	local start = torso.CFrame.Rotation
+	local launch = torso.AssemblyLinearVelocity
+	local away = Vector3.new(launch.X, 0, launch.Z)
+	away = if away.Magnitude > 1 then away.Unit else -torso.CFrame.LookVector
+	local flail = {}
+	for _, part in character:GetChildren() do
+		if part:IsA("BasePart") and (part.Name:find("Arm") or part.Name:find("Leg") or part.Name == "Head") then
+			table.insert(flail, { Part = part, Phase = math.random() * 6.28 })
+		end
+	end
+	-- Loose joints for the flight; back to normal once it lands (or the ragdoll ends).
+	local function joints(friction: number)
+		for _, socket in state.Sockets do
+			(socket :: BallSocketConstraint).MaxFrictionTorque = friction
+		end
+	end
+	joints(AIR_FRICTION)
 	local started = os.clock()
 	local conn
+	local function release()
+		conn:Disconnect()
+		joints(FRICTION)
+		align.Responsiveness = 4 -- loosen its grip, then let go: the tumble carries on smoothly
+		task.delay(0.15, function()
+			align:Destroy()
+		end)
+	end
 	conn = RunService.Heartbeat:Connect(function(dt)
 		local elapsed = os.clock() - started
-		if saved[character] ~= state or not align.Parent or elapsed > maxSeconds then
+		if saved[character] ~= state or not align.Parent then
 			conn:Disconnect()
 			align:Destroy()
 			return
 		end
 		local velocity = torso.AssemblyLinearVelocity
-		if elapsed > 0.25 and velocity.Y <= 0 and workspace:Raycast(torso.Position, Vector3.new(0, -4, 0), params) then
-			conn:Disconnect()
-			align:Destroy() -- landed: tumble and skid naturally from here
+		local landing = elapsed > 0.25
+			and velocity.Y <= 0
+			and workspace:Raycast(torso.Position, Vector3.new(0, -4, 0), params)
+		if elapsed > maxSeconds or landing then
+			release() -- landed: tumble and skid naturally from here
 			return
 		end
 		if velocity.Magnitude < 3 then
 			return
 		end
-		angle += rate * dt
-		local up = velocity.Unit
-		local right = up:Cross(Vector3.yAxis)
-		right = if right.Magnitude > 0.05 then right.Unit else Vector3.xAxis
-		align.CFrame = CFrame.fromMatrix(Vector3.zero, right, up) * CFrame.Angles(0, angle, 0)
+		local blend = math.clamp(elapsed / EASE, 0, 1)
+		blend = blend * blend * (3 - 2 * blend) -- smoothstep
+		align.Responsiveness = 5 + 10 * blend -- a soft pull toward the pose, not a rigid hold
+		local flat = Vector3.new(velocity.X, 0, velocity.Z)
+		if flat.Magnitude > 2 then
+			away = flat.Unit -- the way it's being thrown (a wall can turn it)
+		end
+		-- Leaning back 35 degrees on the way up, onto its back (70) as it comes down.
+		local fall = math.clamp(-velocity.Y / math.max(velocity.Magnitude, 1), 0, 1)
+		local lean = math.rad(35 + 35 * fall)
+		local up = Vector3.yAxis * math.cos(lean) + away * math.sin(lean)
+		local chest = -away * math.cos(lean) + Vector3.yAxis * math.sin(lean)
+		-- A slight sway so it doesn't fly like a board.
+		local target = CFrame.lookAt(Vector3.zero, chest, up) * CFrame.Angles(0, 0, math.sin(elapsed * 5) * 0.2)
+		align.CFrame = start:Lerp(target, blend)
+		-- Limbs flail in the wind: each swings on its own beat, so the body flops instead of flying as a plank.
+		for _, limb in flail do
+			local p = limb.Phase
+			limb.Part.AssemblyAngularVelocity += Vector3.new(
+				math.sin(elapsed * 9 + p),
+				math.cos(elapsed * 7 + p * 1.7),
+				math.sin(elapsed * 8 + p * 2.3)
+			) * (FLAIL * dt)
+		end
 	end)
 end
 

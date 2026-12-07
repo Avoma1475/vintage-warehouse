@@ -38,12 +38,14 @@ local session = 0
 local TRACK_FRAME = 14 -- half the visible height (studs) at the body; bigger = wider shot
 local TRACK_MAX_DISTANCE = 50 -- dolly after the body past this distance
 local TRACK_MIN_HEIGHT = 8 -- stay at least this far above the body
+local TRACK_MIN_DISTANCE = 22 -- never closer than this, so the destruction around the body stays in shot
 
 -- Breach cam tuning.
-local CHASE_BACK = 17 -- studs of flight path the camera rides behind the body
-local CHASE_LIFT = 3 -- raised a little above the path (pulled down if a ceiling is in the way)
-local CHASE_STIFF = 9 -- how tightly the camera holds its spot on the path
-local CHASE_AFTER = 0.15 -- seconds the body must be hidden before the camera goes in after it
+local CHASE_BACK = 24 -- studs of flight path the camera rides behind the body
+local CHASE_LIFT = 5 -- raised a little above the path (pulled down if a ceiling is in the way)
+local CHASE_STIFF = 6 -- how tightly the camera holds its spot on the path
+local CHASE_AFTER = 0.9 -- seconds the body must stay hidden (walls already faded) before the camera goes in
+local WITNESS_SECONDS = 0.6 -- after a smash-through, hold outside framing the hole and the body this long
 local TRAIL_STEP = 0.5 -- record a path point every this many studs
 local TRAIL_MAX = 240
 local FADE_TO = 0.75 -- see-through amount for parts in the way
@@ -51,6 +53,8 @@ local FADE_TO = 0.75 -- see-through amount for parts in the way
 local trail: { Vector3 } = {}
 local chasing = false
 local hiddenFor = 0
+local witnessAt: Vector3? = nil -- the hole just smashed, kept in frame while witnessing
+local witnessUntil = 0
 local faded: { [BasePart]: number } = {} -- part -> its LocalTransparencyModifier before we faded it
 
 -- Raycasts only against the map (walls, hedges, the house), never bodies, rubble or chair pieces.
@@ -184,6 +188,7 @@ local function resetTrack()
 	table.clear(trail)
 	chasing = false
 	hiddenFor = 0
+	witnessAt = nil
 	unfadeAll()
 end
 
@@ -249,22 +254,36 @@ RunService:BindToRenderStep("RPSCineCam", Enum.RenderPriority.Camera.Value, func
 		-- Dolly after the body if it gets far, and stay above it so we look down on the flight.
 		local offset = trackFrom - at
 		local desired = trackFrom
+		-- Keep inside a distance band: far enough back to see the wall it hits, close enough to follow.
 		if offset.Magnitude > TRACK_MAX_DISTANCE then
 			desired = at + offset.Unit * TRACK_MAX_DISTANCE
+		elseif offset.Magnitude < TRACK_MIN_DISTANCE then
+			desired =
+				clearOf(at, at + (if offset.Magnitude > 0.1 then offset.Unit else Vector3.yAxis) * TRACK_MIN_DISTANCE)
 		end
 		desired = Vector3.new(desired.X, math.max(desired.Y, at.Y + TRACK_MIN_HEIGHT), desired.Z)
 		-- Catch up harder the further behind we are (a MAX launch moves ~250 studs/s).
 		local behind = math.max(offset.Magnitude - TRACK_MAX_DISTANCE, 0)
 		trackFrom = trackFrom:Lerp(desired, 1 - math.exp(-(2.5 + behind * 0.12) * dt))
-		goal = CFrame.lookAt(trackFrom, at)
+		-- Just smashed through a wall: frame the hole and the body together for a beat, so you see the
+		-- destruction instead of only the body flying away from it.
+		local focus, frame = at, TRACK_FRAME
+		local witnessing = witnessAt ~= nil and os.clock() < witnessUntil
+		if witnessing then
+			local hole = witnessAt :: Vector3
+			focus = hole:Lerp(at, 0.45)
+			frame = math.max(TRACK_FRAME, (at - hole).Magnitude * 0.65 + 6)
+		end
+		goal = CFrame.lookAt(trackFrom, focus)
 		-- Zoom gently so the body stays roughly a quarter of the screen tall, never a close-up.
-		local distance = (at - trackFrom).Magnitude
-		fovGoal = math.clamp(math.deg(2 * math.atan(TRACK_FRAME / math.max(distance, 1))), 40, 70)
-		-- A building between us and the body: fade it right away, and if it stays hidden, go in after it.
+		local distance = (focus - trackFrom).Magnitude
+		fovGoal = math.clamp(math.deg(2 * math.atan(frame / math.max(distance, 1))), 40, 75)
+		-- A building between us and the body: fade it right away, and if it stays hidden, go in after it
+		-- (never while still showing the hole).
 		if hidden(camera.CFrame.Position, at) then
 			hiddenFor += dt
 			fadeBetween(camera.CFrame.Position, at)
-			if hiddenFor >= CHASE_AFTER then
+			if hiddenFor >= CHASE_AFTER and not witnessing then
 				startChase()
 				goal = camera.CFrame -- hold the cut this frame; the chase takes over next frame
 			end
@@ -337,10 +356,17 @@ function CineCam.track(part: BasePart, from: Vector3, rate: number?)
 	speed = rate or 9
 end
 
--- The body is smashing through a wall right now: cut in behind it and ride its path through the hole.
-function CineCam.breach(character: Model)
-	if active and mode == "Track" and trackPart and trackPart:IsDescendantOf(character) then
-		startChase()
+-- The body is smashing through a wall right now (at `at`): hold outside a moment framing the hole and
+-- the body; the follow cam only goes in after it if it then stays hidden behind the walls.
+function CineCam.breach(character: Model, at: Vector3?)
+	if active and mode == "Track" and trackPart and trackPart:IsDescendantOf(character) and not chasing then
+		if not at or hidden(workspace.CurrentCamera.CFrame.Position, at) then
+			startChase() -- can't see the hole from here anyway: go in after it
+			return
+		end
+		witnessAt = at
+		witnessUntil = os.clock() + WITNESS_SECONDS
+		hiddenFor = 0
 	end
 end
 
@@ -432,9 +458,9 @@ Fx.OnClientEvent:Connect(function(kind: string, character: any, ...)
 	if typeof(character) ~= "Instance" or not character:IsA("Model") then
 		return
 	end
-	local through = select(4, ...) -- Break: at, material, strength, through
+	local at, _, _, through = ... -- Break: at, material, strength, through
 	if kind == "Breakthrough" or (kind == "Break" and through == true) then
-		CineCam.breach(character)
+		CineCam.breach(character, if typeof(at) == "Vector3" then at else nil)
 	end
 end)
 

@@ -4,8 +4,13 @@
 --   VIEW CUTSCENE   play a cutscene with YOU in it (seated across from a bot at the nearest empty
 --                   table), as the winner or the loser
 --   SOUND           mute the whole game on your screen (client/Mute), for testing
+--   TEST TOOLS      ✈️ flight (WASD where you look, Space up, Ctrl down, Shift fast), 👻 noclip, and
+--                   ♾️ infinite hits (server-wide: matches never end). Flight and noclip pause while
+--                   you're seated or ragdolled, so matches still work.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 
 local Motion = require(script.Parent.Motion)
 local Style = require(script.Parent.Style)
@@ -28,6 +33,8 @@ local open = false
 local trendButtons: { [string]: TextButton } = {} -- "" = Random
 local forced: string? = nil
 local toastLabel: TextLabel
+local toggles: { [string]: TextButton } = {}
+local state = { Fly = false, Noclip = false, Infinite = false }
 
 local function hover(button: GuiButton, scale: UIScale)
 	button.MouseEnter:Connect(function()
@@ -77,6 +84,14 @@ end
 local function refreshForced()
 	for id, button in trendButtons do
 		local on = (id == "" and forced == nil) or id == forced
+		button.BackgroundColor3 = if on then Style.Colors.Win else Style.White
+		button.TextColor3 = if on then Style.White else Style.Navy
+	end
+end
+
+local function refreshToggles()
+	for name, button in toggles do
+		local on = state[name]
 		button.BackgroundColor3 = if on then Style.Colors.Win else Style.White
 		button.TextColor3 = if on then Style.White else Style.Navy
 	end
@@ -146,8 +161,8 @@ local function build(data)
 	end)
 
 	-- The card above it.
-	local rows = #data.trends + 1 + #data.cutscenes + 1
-	local height = 64 + rows * (ROW_HEIGHT + 6) + 3 * 28 + 30
+	local rows = #data.trends + 1 + #data.cutscenes + 4
+	local height = 64 + rows * (ROW_HEIGHT + 6) + 4 * 28 + 30
 	panel = new("Frame", {
 		Size = UDim2.fromOffset(290, height),
 		Position = UDim2.new(0, 14, 1, -110),
@@ -239,6 +254,18 @@ local function build(data)
 	end)
 	Mute.changed(refreshSound)
 	refreshSound()
+	header("TEST TOOLS", list)
+	toggles.Fly = option("✈️ Flight", list, function()
+		state.Fly = not state.Fly
+		refreshToggles()
+	end)
+	toggles.Noclip = option("👻 Noclip", list, function()
+		state.Noclip = not state.Noclip
+		refreshToggles()
+	end)
+	toggles.Infinite = option("♾️ Infinite hits", list, function()
+		DevRemote:FireServer("InfiniteHits", not state.Infinite)
+	end)
 
 	toastLabel = new("TextLabel", {
 		Size = UDim2.new(1, -24, 0, 26),
@@ -255,9 +282,108 @@ local function build(data)
 
 	forced = data.forced
 	refreshForced()
+	state.Infinite = data.infinite == true
+	refreshToggles()
+end
+
+-- Flight and noclip run on your own client (you own your character's physics). Both pause while
+-- you're seated or ragdolled, so a match can still sit you down and fling you.
+local FLY_SPEED, FLY_FAST = 60, 160
+local flyVelocity: LinearVelocity? = nil
+local flyAlign: AlignOrientation? = nil
+local noclipped: { [BasePart]: boolean } = {}
+
+local function stopFlying()
+	if flyVelocity then
+		local attachment = flyVelocity.Attachment0
+		if attachment then
+			attachment:Destroy() -- takes the constraints with it
+		end
+		flyVelocity, flyAlign = nil, nil
+	end
+end
+
+local function unclip()
+	for part in noclipped do
+		if part.Parent then
+			part.CanCollide = true
+		end
+	end
+	table.clear(noclipped)
+end
+
+local function testTools()
+	RunService.Stepped:Connect(function()
+		local character = localPlayer.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local free = humanoid ~= nil
+			and humanoid.SeatPart == nil
+			and humanoid:GetState() ~= Enum.HumanoidStateType.Physics
+		-- Noclip: switch collisions off every step (the humanoid keeps turning some back on). The
+		-- humanoid still stands on floors, so you walk through walls without falling through the ground.
+		if state.Noclip and free and character then
+			for _, part in character:GetDescendants() do
+				if part:IsA("BasePart") and part.CanCollide then
+					part.CanCollide = false
+					noclipped[part] = true
+				end
+			end
+		elseif next(noclipped) then
+			unclip()
+		end
+	end)
+	RunService.Heartbeat:Connect(function()
+		local character = localPlayer.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local root = character and character:FindFirstChild("HumanoidRootPart") :: BasePart?
+		local free = humanoid ~= nil
+			and humanoid.SeatPart == nil
+			and humanoid:GetState() ~= Enum.HumanoidStateType.Physics
+		if not (state.Fly and free and root and humanoid) then
+			stopFlying()
+			return
+		end
+		if not flyVelocity or not flyVelocity.Parent or flyVelocity.Parent.Parent ~= root then
+			stopFlying()
+			local attachment = Instance.new("Attachment")
+			attachment.Name = "DevFly"
+			attachment.Parent = root
+			local velocity = Instance.new("LinearVelocity")
+			velocity.Attachment0 = attachment
+			velocity.MaxForce = math.huge
+			velocity.RelativeTo = Enum.ActuatorRelativeTo.World
+			velocity.Parent = attachment
+			local align = Instance.new("AlignOrientation")
+			align.Mode = Enum.OrientationAlignmentMode.OneAttachment
+			align.Attachment0 = attachment
+			align.MaxTorque = math.huge
+			align.Responsiveness = 30
+			align.Parent = attachment
+			flyVelocity, flyAlign = velocity, align
+		end
+		-- WASD moves where the camera looks (MoveDirection is already camera-relative); looking up or
+		-- down while moving forward climbs or dives. Space / Ctrl go straight up / down.
+		local look = workspace.CurrentCamera.CFrame.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		flat = if flat.Magnitude > 0.01 then flat.Unit else Vector3.zAxis
+		local move = humanoid.MoveDirection
+		local climb = move:Dot(flat) * look.Y
+			+ (if UserInputService:IsKeyDown(Enum.KeyCode.Space) then 1 else 0)
+			- (if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then 1 else 0)
+		local dir = move + Vector3.yAxis * climb
+		if dir.Magnitude > 1 then
+			dir = dir.Unit
+		end
+		local fast = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+		local velocity = flyVelocity :: LinearVelocity
+		local align = flyAlign :: AlignOrientation
+		velocity.VectorVelocity = dir * (if fast then FLY_FAST else FLY_SPEED)
+		align.CFrame = CFrame.lookAt(Vector3.zero, flat)
+	end)
 end
 
 function DevPanel.start()
+	testTools()
 	DevRemote.OnClientEvent:Connect(function(kind: string, data)
 		if kind == "Access" and not built then
 			build(data)
@@ -265,6 +391,11 @@ function DevPanel.start()
 			forced = data
 			if built then
 				refreshForced()
+			end
+		elseif kind == "Infinite" then
+			state.Infinite = data == true
+			if built then
+				refreshToggles()
 			end
 		elseif kind == "Toast" and built then
 			toast(data)

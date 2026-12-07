@@ -133,6 +133,8 @@ function Station.new(model: Model)
 	self.BrokenChairs = {} :: { [Instance]: BrokenChair }
 	-- True from the start of this table's pan hit to its end (outside crashes leave it alone then).
 	self.Hitting = false
+	-- Infinite-hits dev mode: counts rounds so two players take turns with the pan.
+	self.InfiniteTurn = 0
 	-- Outside crashes (KnockSeat) still waiting to put a chair and its sitter back.
 	self.Knocked = 0
 	-- Match pause while a contestant is knocked out of their chair by another table: how many
@@ -564,8 +566,21 @@ function Station:BreakSeat(seat: Seat, away: Vector3, force: number)
 	local state: BrokenChair = { Parts = {}, Pieces = {} }
 	self.BrokenChairs[chair] = state
 	seat.Disabled = true -- nobody can sit in the wreck
-	puff(seat.Position, Color3.fromRGB(196, 150, 104), 22)
-	FxRemote:FireAllClients("Break", nil, seat.Position, "Chair", math.clamp(force / 40, 0, 1), false)
+	-- Splinters only for a hit hard enough to throw up dust: a light slap breaks the chair quietly.
+	local dust = math.clamp((force - Config.ChairDust.MinForce) / (70 - Config.ChairDust.MinForce), 0, 1)
+	if dust > 0 then
+		puff(seat.Position, Color3.fromRGB(196, 150, 104), math.floor(4 + 20 * dust))
+	end
+	FxRemote:FireAllClients(
+		"Break",
+		nil,
+		seat.Position,
+		"Chair",
+		math.clamp(force / 70, 0, 1),
+		false,
+		Vector3.yAxis,
+		away * force
+	)
 
 	local side = away:Cross(Vector3.yAxis)
 	for _, part in chair:GetDescendants() do
@@ -1017,8 +1032,8 @@ function Station:Swing(winner: Contestant, loser: Contestant): (boolean, boolean
 		loser.Seat.Disabled = true
 		Ragdoll.start(loser.Character, velocity, spin, breach)
 		if tier.Id == "Launch" then
-			-- Spiral through the air head-first like a thrown football.
-			Ragdoll.spiral(loser.Character, Config.Spiral.Rate, Config.Spiral.MaxSeconds)
+			-- Flies back facing the hitter (chest toward where the blow came from).
+			Ragdoll.flyFacing(loser.Character, Config.Flight.MaxSeconds)
 		end
 		-- A player's own client runs their humanoid state; tell it to go limp too, or it stays stuck
 		-- in its old "seated" state and freezes in a sitting pose when it gets the body back.
@@ -1252,7 +1267,7 @@ function Station:FinalSwing(winner: Contestant, loser: Contestant): boolean
 	self.Unseated[loser] = true
 	loser.Seat.Disabled = true
 	Ragdoll.start(loser.Character, velocity, nil, 1)
-	Ragdoll.spiral(loser.Character, Config.Spiral.Rate, Config.Spiral.MaxSeconds)
+	Ragdoll.flyFacing(loser.Character, Config.Flight.MaxSeconds)
 	self:Send(loser, "Ragdoll", { active = true })
 	self:BreakChair(loser, away, Config.MaxLaunch.ChairBreak)
 	local waited = self:Wait(Config.MaxLaunch.Ragdoll)
@@ -1383,6 +1398,32 @@ function Station:PlayRounds(): Contestant?
 			return nil
 		end
 
+		-- Dev "infinite hits": no roulette and no game, just the slap, round after round. A dev playing a
+		-- bot always gets the pan; two players take turns.
+		if DevTools.InfiniteHits then
+			local players = {}
+			for _, c in contestants do
+				if c.Player then
+					table.insert(players, c)
+				end
+			end
+			self.InfiniteTurn += 1
+			local winner = if #players == 1 then players[1] else contestants[(self.InfiniteTurn % 2) + 1]
+			self:SetBoard("♾️ INFINITE HITS", self:ScoreLine())
+			local ok, scored = self:DoHit(winner, winner.Opponent :: Contestant)
+			if not ok then
+				return nil
+			end
+			if scored then
+				winner.Hits += 1
+				self:UpdateScoreBoard()
+				for _, c in contestants do
+					self:Send(c, "Score", { me = c.Hits, them = (c.Opponent :: Contestant).Hits })
+				end
+			end
+			continue
+		end
+
 		-- Spin the roulette.
 		local trend = Trends.pick(self.LastTrend)
 		-- Dev override: the in-game dev panel, else Config.Dev.ForceTrend in Studio.
@@ -1503,7 +1544,8 @@ function Station:PlayRounds(): Contestant?
 		if result ~= 0 then
 			local winner = contestants[result]
 			local loser = winner.Opponent :: Contestant
-			if winner.Hits + 1 >= Config.HitsToWin then
+			-- (Dev "infinite hits": no match point, the match just keeps going.)
+			if not DevTools.InfiniteHits and winner.Hits + 1 >= Config.HitsToWin then
 				-- Match point: the final-victory cutscene instead of a normal hit (always lands).
 				if not self:FinalHit(winner, loser) then
 					return nil
@@ -1525,7 +1567,7 @@ function Station:PlayRounds(): Contestant?
 				for _, c in contestants do
 					self:Send(c, "Score", { me = c.Hits, them = (c.Opponent :: Contestant).Hits })
 				end
-				if winner.Hits >= Config.HitsToWin then
+				if not DevTools.InfiniteHits and winner.Hits >= Config.HitsToWin then
 					return winner
 				end
 			end

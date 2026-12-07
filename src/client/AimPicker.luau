@@ -1,5 +1,5 @@
--- Aim phase before the power meter (attacker only). A dotted launch arc comes off the victim with a
--- landing ring; swing it left/right and raise/lower it, then lock it in. Sends (yaw, pitch) in
+-- Aim phase before the power meter (attacker only). A dotted launch arc comes off the victim;
+-- swing it left/right and raise/lower it, then lock it in, looking around freely meanwhile. Sends (yaw, pitch) in
 -- degrees on Remotes.Aim. Yaw 0 = straight back from the attacker, positive = to the attacker's left
 -- (the server rotates the same way). The arc shows direction and height; the meter decides how far.
 local ContextActionService = game:GetService("ContextActionService")
@@ -9,6 +9,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local CineCam = require(script.Parent.CineCam)
 local Motion = require(script.Parent.Motion)
 local Style = require(script.Parent.Style)
 
@@ -26,7 +27,6 @@ local DOTS = 22
 local PANEL = Color3.fromRGB(44, 44, 62)
 local ARC_NEAR = Color3.fromRGB(255, 236, 140)
 local ARC_FAR = Color3.fromRGB(255, 255, 255)
-local RING = Color3.fromRGB(254, 44, 85)
 
 local session = 0
 local cleanups: { () -> () } = {}
@@ -81,12 +81,6 @@ local function open(data: { seconds: number, origin: Vector3, away: Vector3 })
 			Size = Vector3.one * (0.6 - 0.25 * i / DOTS),
 		}, folder)
 	end
-	local ring = fxPart({
-		Shape = Enum.PartType.Cylinder,
-		Color = RING,
-		Size = Vector3.new(0.12, 3.5, 3.5),
-		Transparency = 0.2,
-	}, folder)
 
 	-- Panel at the bottom of the screen.
 	local gui = Style.new("ScreenGui", {
@@ -129,8 +123,8 @@ local function open(data: { seconds: number, origin: Vector3, away: Vector3 })
 		FontFace = Style.Body,
 		TextColor3 = Color3.fromRGB(190, 194, 220),
 		Text = if isTouch
-			then "Hold the arrows, then LOCK IN"
-			else "A/D or ←→ to aim  •  W/S or ↑↓ for height",
+			then "Hold the arrows, swipe to look around, then LOCK IN"
+			else "A/D aim  •  W/S height  •  drag to look  •  scroll to zoom",
 		Parent = face,
 	}, 1)
 	local track = Style.new("Frame", {
@@ -259,17 +253,106 @@ local function open(data: { seconds: number, origin: Vector3, away: Vector3 })
 		local v = dir * (speed * math.cos(p)) + Vector3.yAxis * (speed * math.sin(p))
 		local g = workspace.Gravity
 		local duration = A.PreviewLength / speed
-		local tip = data.origin
 		for i, dot in dots do
 			local t = duration * (i / DOTS)
 			dot.Position = data.origin + v * t - Vector3.yAxis * (0.5 * g * t * t)
-			tip = dot.Position
 		end
-		-- The ring sits on the ground under the end of the line, like a shadow marking the direction.
-		local pulse = 3.5 + math.sin(os.clock() * 8) * 0.4
-		ring.Size = Vector3.new(0.12, pulse, pulse)
-		ring.CFrame = CFrame.new(tip.X, 0.08, tip.Z) * CFrame.Angles(0, 0, math.rad(90))
 	end
+
+	-- Look-around camera: behind the body, looking down the aim line, and it follows the aim as you
+	-- turn it. Drag (right mouse, or left mouse off the panel), swipe, or use the right stick to look
+	-- around; scroll or pinch to zoom. Never ends up inside a wall.
+	local look = { Yaw = 0, Pitch = 22, Distance = 22, Stick = Vector2.zero }
+	local dragging = false
+	local mapParams = RaycastParams.new()
+	mapParams.FilterType = Enum.RaycastFilterType.Include
+	local function aimCamera()
+		local aim = CFrame.Angles(0, math.rad(yaw), 0):VectorToWorldSpace(data.away)
+		aim = Vector3.new(aim.X, 0, aim.Z).Unit
+		local heading = CFrame.Angles(0, math.rad(look.Yaw), 0):VectorToWorldSpace(aim)
+		local p = math.rad(look.Pitch)
+		local gaze = heading * math.cos(p) - Vector3.yAxis * math.sin(p)
+		-- Look a little way down the line, so where it's heading is in the middle of the shot.
+		local focus = data.origin + aim * (look.Distance * 0.55) + Vector3.yAxis * 1.5
+		local spot = focus - gaze * look.Distance
+		local map = workspace:FindFirstChild("Map")
+		if map then
+			mapParams.FilterDescendantsInstances = { map }
+			local hit = workspace:Raycast(focus, spot - focus, mapParams)
+			if hit then
+				spot = focus + (spot - focus).Unit * math.max(hit.Distance - 1, 2)
+			end
+		end
+		CineCam.shot(CFrame.lookAt(spot, focus), 62, 14)
+	end
+	local function setDragging(on: boolean)
+		dragging = on
+		UserInputService.MouseBehavior = if on
+			then Enum.MouseBehavior.LockCurrentPosition
+			else Enum.MouseBehavior.Default
+	end
+	own(function()
+		if dragging then
+			setDragging(false)
+		end
+	end)
+	local inputs = {
+		UserInputService.InputBegan:Connect(function(input, processed)
+			local kind = input.UserInputType
+			if
+				kind == Enum.UserInputType.MouseButton2
+				or (kind == Enum.UserInputType.MouseButton1 and not processed)
+			then
+				setDragging(true)
+			end
+		end),
+		UserInputService.InputEnded:Connect(function(input)
+			local kind = input.UserInputType
+			if
+				dragging and (kind == Enum.UserInputType.MouseButton2 or kind == Enum.UserInputType.MouseButton1)
+			then
+				setDragging(false)
+			elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
+				look.Stick = Vector2.zero
+			end
+		end),
+		UserInputService.InputChanged:Connect(function(input, processed)
+			if input.UserInputType == Enum.UserInputType.MouseMovement and dragging then
+				look.Yaw -= input.Delta.X * 0.3
+				look.Pitch = math.clamp(look.Pitch + input.Delta.Y * 0.25, -5, 70)
+			elseif input.UserInputType == Enum.UserInputType.MouseWheel and not processed then
+				look.Distance = math.clamp(look.Distance - input.Position.Z * 2.5, 10, 48)
+			elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
+				local stick = Vector2.new(input.Position.X, input.Position.Y)
+				look.Stick = if stick.Magnitude > 0.15 then stick else Vector2.zero
+			end
+		end),
+		UserInputService.TouchMoved:Connect(function(touch, processed)
+			if not processed then
+				look.Yaw -= touch.Delta.X * 0.35
+				look.Pitch = math.clamp(look.Pitch + touch.Delta.Y * 0.3, -5, 70)
+			end
+		end),
+	}
+	local pinchFrom = look.Distance
+	table.insert(
+		inputs,
+		UserInputService.TouchPinch:Connect(function(_, scale, _, state, processed)
+			if processed then
+				return
+			end
+			if state == Enum.UserInputState.Begin then
+				pinchFrom = look.Distance
+			else
+				look.Distance = math.clamp(pinchFrom / math.max(scale, 0.1), 10, 48)
+			end
+		end)
+	)
+	own(function()
+		for _, c in inputs do
+			c:Disconnect()
+		end
+	end)
 
 	local t0 = os.clock()
 	local conn = RunService.RenderStepped:Connect(function(dt)
@@ -280,7 +363,10 @@ local function open(data: { seconds: number, origin: Vector3, away: Vector3 })
 		local lift = (if held.Up then 1 else 0) - (if held.Down then 1 else 0)
 		yaw = math.clamp(yaw + turn * YAW_RATE * dt, -A.MaxYaw, A.MaxYaw)
 		pitch = math.clamp(pitch + lift * PITCH_RATE * dt, A.MinPitch, A.MaxPitch)
+		look.Yaw -= look.Stick.X * 120 * dt
+		look.Pitch = math.clamp(look.Pitch - look.Stick.Y * 90 * dt, -5, 70)
 		draw()
+		aimCamera()
 		local alpha = math.clamp((os.clock() - t0) / data.seconds, 0, 1)
 		fill.Size = UDim2.fromScale(1 - alpha, 1)
 		if alpha >= 1 then
@@ -291,6 +377,7 @@ local function open(data: { seconds: number, origin: Vector3, away: Vector3 })
 		conn:Disconnect()
 	end)
 	draw()
+	aimCamera()
 end
 
 function AimPicker.start()
