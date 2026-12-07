@@ -23,7 +23,9 @@ local fix = table.find(process.args, "--fix") ~= nil
 type File = { Path: string, Roots: { any }, Dirty: boolean }
 local files: { File } = {}
 local function walk(dir: string)
-	for _, name in fs.readDir(dir) do
+	local names = fs.readDir(dir)
+	table.sort(names) -- same order on every OS
+	for _, name in names do
 		local path = dir .. "/" .. name
 		if fs.isDir(path) then
 			walk(path)
@@ -345,7 +347,8 @@ local function findClashes(): { Clash }
 				if same(a.Part, b.Part) and UNTEXTURED[a.Part.Material.Name] then
 					continue
 				end
-				local area = overlap(a, b)
+				-- Sampled from both faces: the result mustn't depend on which one was loaded first.
+				local area = math.max(overlap(a, b), overlap(b, a))
 				if area > MIN_AREA then
 					table.insert(clashes, { A = a, B = b, Area = area, Gap = gap })
 				end
